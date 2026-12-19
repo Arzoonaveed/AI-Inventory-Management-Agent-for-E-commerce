@@ -1,7 +1,7 @@
 """LLM client factory for the inventory agent (Ollama Cloud / any OpenAI-compatible API)."""
 from __future__ import annotations
 
-from src.config import AGENT_TEMPERATURE, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
+from src.config import AGENT_TEMPERATURE, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLM_TIMEOUT
 
 # Cache per model name so benchmarking can swap models without recreating clients
 _model_cache: dict[str, object] = {}
@@ -29,7 +29,7 @@ def get_chat_model(model_name: str | None = None):
         temperature=AGENT_TEMPERATURE,
         api_key=LLM_API_KEY,
         base_url=LLM_BASE_URL,
-        timeout=60,
+        timeout=LLM_TIMEOUT,
         max_retries=2,
     )
     _model_cache[name] = client

@@ -32,12 +32,16 @@ import statistics
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from src.agent.graph import VALID_MODES, ask_agent, create_inventory_agent
 from src.agent.tracing import BenchmarkTrace
 from src.benchmark.dataset import BENCHMARK_PROMPTS, BENCHMARK_PROMPTS_V2, BENCHMARK_SUITES, DEFAULT_SUITE
 from src.config import BENCHMARK_OUTPUT_DIR, LLM_BENCHMARK_MODELS, build_run_metadata
+
+# Typing helper
+from typing import Any, Optional
 
 _lock = threading.Lock()
 _jobs: dict[str, dict] = {}
@@ -219,8 +223,20 @@ def run_single(agent, prompt: dict, model: str, mode: str = "baseline", trace: A
         }
 
 
-def _resolve_suite_prompts(suite: str | None) -> tuple[list[dict], str]:
+def _resolve_suite_prompts(suite: str | None, custom_questions: Optional[list[str]] = None) -> tuple[list[dict], str]:
     """Return (prompts, resolved_suite) with safe fallback to default suite."""
+    if custom_questions:
+        prompts = []
+        for i, q in enumerate(custom_questions, start=1):
+            prompts.append({
+                "id": f"u{i:02d}",
+                "question": q,
+                "category": "custom",
+                "expected_tools": [],
+                "expected_any": [],
+                "notes": "Custom user prompt from chat UI.",
+            })
+        return prompts, "custom"
     chosen = suite if suite in BENCHMARK_SUITES else DEFAULT_SUITE
     return BENCHMARK_SUITES[chosen]["prompts"], chosen
 
@@ -235,6 +251,7 @@ def _save_run(job: dict) -> Path:
         "id": job["id"],
         "mode": job.get("mode", "baseline"),
         "suite": job.get("suite", DEFAULT_SUITE),
+        "custom_questions": job.get("custom_questions", []),
         "started_at": job.get("started_at", ""),
         "finished_at": datetime.now(timezone.utc).isoformat(),
         "metadata": build_run_metadata(),
@@ -250,10 +267,11 @@ def _save_run(job: dict) -> Path:
 
 
 def run_benchmark_job(job_id: str, models: list[str], prompt_ids: list[str] | None = None,
-                      repeats: int = 1, mode: str = "baseline", suite: str | None = None) -> None:
+                      repeats: int = 1, mode: str = "baseline", suite: str | None = None,
+                      custom_questions: Optional[list[str]] = None) -> None:
     """Background thread body. Updates the job dict for live polling."""
     mode = mode if mode in VALID_MODES else "baseline"
-    suite_prompts, resolved_suite = _resolve_suite_prompts(suite)
+    suite_prompts, resolved_suite = _resolve_suite_prompts(suite, custom_questions)
     with _lock:
         job = _jobs[job_id]
         job["status"] = "running"
@@ -310,12 +328,13 @@ def run_benchmark_job(job_id: str, models: list[str], prompt_ids: list[str] | No
 
 
 def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | None = None,
-                    repeats: int = 1, mode: str = "baseline", suite: str | None = None) -> dict:
+                    repeats: int = 1, mode: str = "baseline", suite: str | None = None,
+                    custom_questions: Optional[list[str]] = None) -> dict:
     """Validate inputs, create a job, and launch it in a daemon thread."""
     import uuid
 
     mode = mode if mode in VALID_MODES else "baseline"
-    suite_prompts, resolved_suite = _resolve_suite_prompts(suite)
+    suite_prompts, resolved_suite = _resolve_suite_prompts(suite, custom_questions)
     selected = models or LLM_BENCHMARK_MODELS
     job_id = uuid.uuid4().hex[:12]
     with _lock:
@@ -324,6 +343,7 @@ def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | Non
             "status": "queued",
             "mode": mode,
             "suite": resolved_suite,
+            "custom_questions": custom_questions or [],
             "models": selected,
             "prompt_ids": prompt_ids or [p["id"] for p in suite_prompts],
             "repeats": max(1, repeats),
@@ -339,7 +359,7 @@ def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | Non
             "started_at": datetime.now(timezone.utc).isoformat(),
             "metadata": build_run_metadata(),
         }
-    t = threading.Thread(target=run_benchmark_job, args=(job_id, selected, prompt_ids, max(1, repeats), mode, resolved_suite), daemon=True)
+    t = threading.Thread(target=run_benchmark_job, args=(job_id, selected, prompt_ids, max(1, repeats), mode, resolved_suite, custom_questions), daemon=True)
     t.start()
     return _jobs[job_id]
 

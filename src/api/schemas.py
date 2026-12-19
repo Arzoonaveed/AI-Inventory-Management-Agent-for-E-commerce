@@ -65,6 +65,7 @@ class BenchmarkRunRequest(BaseModel):
     repeats: int = Field(default=1, ge=1, le=5)
     mode: str = Field(default="baseline", pattern="^(baseline|optimized)$", description="baseline = original prompt; optimized = shorter context")
     suite: str = Field(default="v2", pattern="^(v1|v2)$", description="v1 = legacy router; v2 = complex inventory decisions")
+    custom_questions: Optional[List[str]] = Field(default=None, description="Custom prompts from chat UI; overrides suite/prompts")
 
 
 class ClefCheckRequest(BaseModel):

@@ -54,7 +54,7 @@ def run_benchmark(payload: BenchmarkRunRequest) -> dict:
     selected = [m.strip() for m in (payload.models or LLM_BENCHMARK_MODELS) if m.strip()]
     if not selected:
         raise HTTPException(status_code=400, detail="Select at least one model (check .env LLM_BENCHMARK_MODELS).")
-    job = start_benchmark(models=selected, prompt_ids=payload.prompt_ids, repeats=payload.repeats, mode=payload.mode, suite=payload.suite)
+    job = start_benchmark(models=selected, prompt_ids=payload.prompt_ids, repeats=payload.repeats, mode=payload.mode, suite=payload.suite, custom_questions=payload.custom_questions)
     return {"job_id": job["id"], "status": job["status"], "models": selected, "mode": job["mode"], "total": "computed on first poll"}
 
 

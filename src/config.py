@@ -46,6 +46,8 @@ LLM_PROVIDER = _get("LLM_PROVIDER", _get("OLLAMA_PROVIDER", "ollama"))
 LLM_BASE_URL = _get("LLM_BASE_URL", _get("OLLAMA_BASE_URL", "https://ollama.com/v1"))
 LLM_API_KEY = _get("LLM_API_KEY", _get("OLLAMA_API_KEY", ""))
 LLM_MODEL = _get("LLM_MODEL", _get("OLLAMA_MODEL", "llama3.1:8b"))
+# Per-request timeout (seconds). Raise it for slow local models.
+LLM_TIMEOUT = _get_int("LLM_TIMEOUT", 60)
 LLM_BENCHMARK_MODELS = [
     m.strip() for m in _get(
         "LLM_BENCHMARK_MODELS",
