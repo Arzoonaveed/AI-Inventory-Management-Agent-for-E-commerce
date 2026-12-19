@@ -1,0 +1,26 @@
+{
+  "name": "inventraai-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Professional React dashboard for InventraAI (Phase 6)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "chart.js": "^4.4.8",
+    "dompurify": "^3.2.6",
+    "marked": "^15.0.12",
+    "react": "^19.1.0",
+    "react-chartjs-2": "^5.3.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "vite": "^6.3.5"
+  }
+}

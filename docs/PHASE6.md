@@ -34,6 +34,7 @@ That is exactly the PDF method (Roadmap p.9, T15–T18).
 | `src/config.py` | `build_run_metadata()` — hardware + settings snapshot saved per run. |
 | `src/api/routes/benchmark.py` | `GET /config`, `POST /run`, `GET /jobs/{id}`, `GET /results/latest` |
 | `frontend/js/benchmark.js` | Benchmarking page: models, prompts, mode, live rows, summary |
+| `frontend-react/` | React + Vite frontend: all ten views, professional neutral theme, code-split, accessible (see below) |
 | `scripts/run_benchmark.py` | CLI twin of the page (`--mode`, `--smoke`) |
 | `tests/test_benchmark.py` | Offline unit tests (scoring + aggregation, no network) |
 
@@ -168,6 +169,50 @@ Recommended sequence (PDF):
 4. Write the cost-efficiency report from the two JSON files (T18).
 
 ---
+
+## React frontend (Phase 6 UI upgrade)
+
+`frontend-react/` is a **React 19 + Vite 6** client for the same API. It does not
+replace the HTML dashboard — both are supported:
+
+```bash
+cd frontend-react
+npm install
+npm run dev                       # http://localhost:5173, /api proxied to :8000
+npm run build                     # → frontend-react/dist/
+
+# Optional: serve the React build from FastAPI instead of frontend/
+FRONTEND_DIR=frontend-react/dist uvicorn src.api.main:app --host 127.0.0.1 --port 8000
+```
+
+Covers all views (Dashboard, Products, Import CSV, Low Stock, Out of Stock,
+Top Sellers, Sales, Reorder Advice, Chat, Benchmarking, Settings), the same benchmark run
+flow (models/prompts/suite/mode/repeats → progress → live trace → summary →
+result rows → `.xlsx` export), product forecast drill-down, markdown chat with
+inline agent charts, and a bundled offline snapshot when the backend is down.
+
+UI/UX decisions: a cool "inventory ledger" identity — `#edf1f3` canvas, white
+surfaces, `#142630` navy sidebar, `#1b2a33` ink, one deep-teal signal colour
+(`#12655f`), IBM Plex Sans + Mono (self-hosted), sharp corners, **no gradients
+or decorative colour**, colour used only for status, 4 px spacing grid,
+tabular numerals, paginated tables, visible focus rings, focus-managed and
+Escape-closable dialogs, `prefers-reduced-motion`, collapsible/mobile sidebar,
+and code-split views for a small initial bundle. See
+`frontend-react/README.md`.
+
+### CSV import
+
+`src/services/import_service.py` + `POST /api/import/preview|commit` +
+`GET /api/import/template` let the dashboard bulk-load **products** (with stock)
+and **sales history** from CSV:
+
+- flexible header aliases (`stock`, `quantity`, `selling_price`, …),
+- row-by-row validation with CSV row numbers; bad rows never block good ones,
+- a preview (valid/new/existing/error counts + parsed rows) before writing,
+- timestamped database backup to `data/backups/` and one transaction per import,
+- duplicate SKU policy: skip or update,
+- unknown SKUs in sales files are reported and skipped.
+- offline tests: `tests/test_import.py`
 
 ## Design rules
 

@@ -46,7 +46,8 @@ calls and explains results using real data.
 - **Natural-language interaction** — the **Arzo** assistant powered by Ollama Cloud (model configurable via `.env`).
 - **Charts in chat** — Arzo fetches data with a tool, builds bar/line/pie charts with a chart tool, rendered inline in the chat.
 - **Conversation memory** — follow-ups like "chart that book" work because the last 12 turns are sent with each question.
-- **Web dashboard** — FastAPI backend + HTML/JS (Chart.js) frontend.
+- **Web dashboard** — FastAPI backend + HTML/JS (Chart.js) frontend, plus a professional React + Vite frontend in `frontend-react/` (all views, ledger-inspired theme, no gradients, accessible & responsive).
+- **CSV import** — bulk-load products (with stock) and sales history from CSV with row-level validation, preview, duplicate handling, and an automatic database backup (`data/backups/`) before every import.
 - **Model benchmarking** — compare **5 Ollama Cloud models** (`gpt-oss:20b-cloud`, `gemma4:31b-cloud`, `nemotron-3-nano:30b-cloud`, `clef:27b-cloud`, `qwen3.5:35b-cloud`) on **20 frozen prompts × Baseline/Optimized**, reporting task success, tool accuracy, forecast MAE/MAPE, median/p95 latency, steps, and a token proxy — with live row-by-row progress in the **Benchmarking** page and full evidence JSON per run. See `docs/PHASE6.md`.
 
 ---
@@ -60,7 +61,7 @@ calls and explains results using real data.
 | Data/ML | pandas, numpy, scikit-learn |
 | LLM | Ollama Cloud (OpenAI-compatible), model name from `.env` |
 | Agent | LangGraph (tool-calling) — Phase 4 |
-| Frontend | HTML / CSS / JS (Chart.js) — Phase 5 |
+| Frontend | HTML / CSS / JS (Chart.js) — Phase 5; React 19 + Vite 6 — Phase 6 (`frontend-react/`) |
 | Testing | pytest |
 
 ---
@@ -188,7 +189,8 @@ InventraAI/
 │   ├── agent/              # (Phase 4)
 │   ├── api/                # (Phase 5)
 │   └── benchmark/          # (Phase 6)
-├── frontend/               # (Phase 5)
+├── frontend/               # (Phase 5) HTML/JS dashboard
+├── frontend-react/         # (Phase 6) React + Vite dashboard — see its README
 ├── tests/
 │   └── test_phase1_smoke.py
 └── data/                   # SQLite DB (gitignored)

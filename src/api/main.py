@@ -12,6 +12,8 @@ Serves:
 """
 from __future__ import annotations
 
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -19,7 +21,9 @@ from fastapi.staticfiles import StaticFiles
 from src.api.routes import benchmark, chat, dashboard
 from src.config import API_HOST, API_PORT, LLM_BASE_URL, LLM_MODEL, PROJECT_ROOT
 
-FRONTEND_DIR = PROJECT_ROOT / "frontend"
+# Serve the original HTML dashboard by default. Set FRONTEND_DIR=frontend-react/dist
+# to serve the React build instead (see frontend-react/README.md).
+FRONTEND_DIR = PROJECT_ROOT / os.getenv("FRONTEND_DIR", "frontend")
 
 app = FastAPI(
     title="InventraAI API",

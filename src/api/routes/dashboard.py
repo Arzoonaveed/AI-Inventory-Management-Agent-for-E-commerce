@@ -6,8 +6,10 @@ import time
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from src.api.schemas import HealthResponse
+from src.services.import_service import TEMPLATES, import_products, import_sales, parse_csv, preview
 from src.config import DATABASE_PATH, LLM_MODEL
 from src.services.dashboard_service import build_dashboard_payload, list_products_with_sales
 from src.services.forecast_service import forecast_demand, validate_forecast
@@ -22,6 +24,12 @@ from src.services.sales_service import (
 )
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
+
+
+class ImportPayload(BaseModel):
+    kind: str = Field(pattern="^(products|sales)$")
+    csv_text: str = Field(max_length=2_000_000)
+    on_duplicate: str = Field(default="skip", pattern="^(skip|update)$")
 
 # Reorder recommendations run a forecast per product; cache briefly so
 # repeated dashboard loads stay snappy without serving stale-old data.
@@ -121,3 +129,43 @@ def reorder(
     items = recommend_all(limit=limit, only_needed=only_needed)
     _reorder_cache.update({"ts": now, "key": key, "items": items})
     return {"items": items}
+
+
+@router.get("/import/template")
+def import_template(kind: str = Query(default="products", pattern="^(products|sales)$")) -> dict:
+    """Return a copy-paste CSV template for the requested import kind."""
+    return {
+        "kind": kind,
+        "filename": f"inventraai_{kind}_template.csv",
+        "csv": TEMPLATES[kind],
+    }
+
+
+@router.post("/import/preview")
+def import_preview(payload: ImportPayload) -> dict:
+    """Validate CSV and describe the import without writing anything."""
+    parsed = parse_csv(payload.csv_text, payload.kind)
+    return {
+        "kind": payload.kind,
+        "headers": parsed["headers"],
+        "rows": parsed["rows"],
+        "errors": parsed["errors"],
+        "summary": preview(payload.kind, parsed),
+    }
+
+
+@router.post("/import/commit")
+def import_commit(payload: ImportPayload) -> dict:
+    """Validate again, then import in one transaction after a DB backup."""
+    parsed = parse_csv(payload.csv_text, payload.kind)
+    if parsed["errors"] or not parsed["rows"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Fix the validation errors before importing.",
+                "errors": parsed["errors"],
+            },
+        )
+    result = import_products(parsed["rows"], payload.on_duplicate) if payload.kind == "products" else import_sales(parsed["rows"])
+    _reorder_cache.update({"ts": 0.0, "key": None, "items": None})
+    return {"kind": payload.kind, **result}

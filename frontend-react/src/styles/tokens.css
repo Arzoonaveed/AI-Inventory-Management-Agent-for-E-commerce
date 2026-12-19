@@ -1,0 +1,87 @@
+/* ============================================================
+   InventraAI design tokens — "inventory ledger"
+
+   A cool, high-contrast system for an operations dashboard:
+   navy anchor, white ledgers, deep-teal signal colour, IBM Plex
+   type. Solid colour only — no gradients, no glow, no decoration.
+   ============================================================ */
+:root {
+  /* surfaces */
+  --canvas: #edf1f3;
+  --surface: #ffffff;
+  --surface-muted: #f5f7f8;
+  --surface-hover: #f0f4f5;
+  --sidebar: #142630;
+  --sidebar-raised: #1d333f;
+  --sidebar-ink: #c6d4db;
+  --sidebar-muted: #8aa1ad;
+  --sidebar-line: rgba(255, 255, 255, 0.12);
+  --sidebar-accent: #63b8ae;
+
+  /* ink */
+  --ink: #1b2a33;
+  --ink-soft: #50636e;
+  --ink-faint: #7e909a;
+
+  /* lines */
+  --line: #d6dee3;
+  --line-strong: #bcc9d1;
+
+  /* one signal colour */
+  --accent: #12655f;
+  --accent-ink: #ffffff;
+  --accent-soft: #e3f0ee;
+  --accent-line: #a7cfc9;
+
+  /* semantic states — always paired with text or an icon */
+  --ok: #256e4a;
+  --ok-soft: #e6f1ea;
+  --warn: #9a6700;
+  --warn-soft: #fbf1dc;
+  --danger: #b23a32;
+  --danger-soft: #f9e8e6;
+  --info: #2e5e8c;
+  --info-soft: #e5edf5;
+
+  /* type — Plex Sans for interface, Plex Mono for SKUs and figures */
+  --font: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+  --fs-xs: 11.5px;
+  --fs-sm: 12.5px;
+  --fs-base: 14px;
+  --fs-md: 16px;
+  --fs-lg: 20px;
+  --fs-xl: 26px;
+  --fs-stat: 29px;
+
+  /* spacing — 4px grid */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+  --s10: 40px;
+
+  /* shape & elevation */
+  --radius: 2px;
+  --radius-lg: 3px;
+  --shadow-sm: 0 1px 2px rgba(20, 38, 48, 0.05);
+  --shadow-md: 0 8px 28px rgba(20, 38, 48, 0.16);
+
+  --sidebar-w: 236px;
+  --sidebar-w-collapsed: 66px;
+  --topbar-h: 62px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
