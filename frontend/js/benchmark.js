@@ -108,6 +108,7 @@
           <select id="bench-mode" style="margin-left:4px">
             <option value="baseline">Baseline (original)</option>
             <option value="optimized">Optimized (shorter)</option>
+            <option value="routed">Routed (relevant tools)</option>
           </select></label>
         <label class="sub">Repeats <input type="number" id="bench-repeats" min="1" max="5" value="${cfg.repeats_default || 1}" style="width:56px;margin-left:4px"></label>
         <button id="bench-select-all" class="btn-ghost">Select all</button>

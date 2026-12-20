@@ -30,11 +30,13 @@ That is exactly the PDF method (Roadmap p.9, T15–T18).
 |---|---|
 | `src/benchmark/dataset.py` | 20 **frozen** prompts `p01..p20` with category + expected tools. Never edit between Baseline/Optimized runs. |
 | `src/benchmark/runner.py` | The experiment engine. Background thread, live polling, evidence files. |
+| `src/benchmark/stats.py` | CIs, paired tests (Wilcoxon/McNemar), failure taxonomy, Pareto, cost analysis. |
 | `src/agent/graph.py` | `BASELINE_PROMPT` (original) + `OPTIMIZED_PROMPT` (shorter). `create_inventory_agent(model, mode)` picks one. |
 | `src/config.py` | `build_run_metadata()` — hardware + settings snapshot saved per run. |
-| `src/api/routes/benchmark.py` | `GET /config`, `POST /run`, `GET /jobs/{id}`, `GET /results/latest` |
+| `src/api/routes/benchmark.py` | `GET /config`, `POST /run`, `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel`, `GET /results/latest`, `GET /export/latest`, `GET /export/{id}`, `GET /report/latest`, `GET /report/{id}` |
 | `frontend/js/benchmark.js` | Benchmarking page: models, prompts, mode, live rows, summary |
 | `frontend-react/` | React + Vite frontend: all ten views, professional neutral theme, code-split, accessible (see below) |
+| `scripts/benchmark_report.py` | Markdown report CLI (single run or paired `--compare` with significance tests) |
 | `scripts/run_benchmark.py` | CLI twin of the page (`--mode`, `--smoke`) |
 | `tests/test_benchmark.py` | Offline unit tests (scoring + aggregation, no network) |
 
@@ -143,6 +145,69 @@ Every run writes `benchmark_results/run_*.json`:
 
 Never contains the API key. This file *is* the viva evidence.
 
+### 6 — Statistical analysis (defensibility layer)
+
+A single run is noisy, so every evidence file now also stores a `stats`
+block (`src/benchmark/stats.py`, pure stdlib, seeded → reproducible):
+
+- **95% CIs** for mean/median latency via percentile bootstrap (2000 resamples);
+  success/accuracy proportions use the **Wilson score interval**.
+- **Pareto frontier** per axis (accuracy vs tokens, vs p95 latency, vs USD cost) —
+  a model is on the frontier only if no other model is better on both axes.
+- **Failure taxonomy** per model: `ok / wrong_tools / empty_answer / timeout /
+  http_error / exception` (stacked-bar chart in Excel).
+- **Cost** when `BENCHMARK_MODEL_PRICES` is set in `.env` (blended USD per 1M
+  tokens, JSON) → cost per successful task. No invented prices: unset means
+  token/latency analysis only.
+- **Paired significance tests** when comparing two runs: **Wilcoxon** signed-rank
+  for latency, **McNemar** for success/tool accuracy (both paired per case),
+  plus Cohen's *d* effect size.
+
+```bash
+# Markdown report from one run (summary + failure taxonomy + Pareto)
+python scripts/benchmark_report.py benchmark_results/run_xxx.json
+
+# Paired Baseline vs Optimized comparison with p-values
+python scripts/benchmark_report.py base.json opt.json --compare --out docs/t18_compare.md
+
+# Machine-readable analysis block
+python scripts/benchmark_report.py benchmark_results/run_xxx.json --json
+```
+
+The Excel export gained a **Statistics** sheet (CI table, failure taxonomy,
+Pareto scatter) next to the existing Summary/Results/By Case/Metadata sheets.
+Caveat to state in the report: with n < 10 pairs the Wilcoxon p-value is
+indicative only; use `--repeats 3` and the full 20-case suite.
+
+---
+
+### 7 — Scoring v2, real tokens, routed mode (reliability pass)
+
+These changes make the benchmark stricter; **runs recorded before them are
+not comparable** to new ones. Start a new series.
+
+- **Success is no longer "non-empty answer".** A row succeeds only when the
+  answer is non-empty, **at least one tool was called**, and the
+  anti-hallucination guardrail passed. `passed` additionally requires the
+  case's expected tools. This removes the misleading 100% success / 2-step rows.
+- **Guardrail cases** (p20/c20, unknown SKU): the answer must say the product
+  is not found (`not found` / `no product` / `does not exist`); inventing stock
+  or a price fails the case even if a tool ran.
+- **Fair comparison:** one warm-up call per model (excluded from results),
+  temperature 0 (`BENCHMARK_TEMPERATURE`), 3 repeats by default, and
+  `ollama stop <model>` after each model when the endpoint is local
+  (frees GPU memory between candidates).
+- **Real token counts:** `tokens_in` / `tokens_out` / `tokens_total` come from
+  the provider (`usage_metadata` or OpenAI-style `token_usage`, which Ollama
+  maps from `prompt_eval_count` / `eval_count`). `tokens_proxy` (chars ÷ 4)
+  remains only as a clearly-labelled fallback; unavailable values stay `None`.
+- **Routed mode (third mode):** shorter prompt + only the 4-6 tools relevant
+  to the question (`src/agent/routing.py`, deterministic keyword routing that
+  never reads the case's expected tools). Compare Baseline vs Optimized vs
+  Routed on the same cases.
+- **Optimized prompt fix:** "Do not call extra tools" was removed because it
+  suppressed multi-tool tasks; it now says to call every tool the task needs.
+
 ---
 
 ## How to run
@@ -159,7 +224,7 @@ python scripts/run_benchmark.py --suite v1 --mode baseline --smoke
 python scripts/run_benchmark.py --models gemma4:31b --prompts c01,c07,c12 --repeats 3 --mode baseline
 
 # 3. Offline tests (no network)
-python -m pytest tests/test_benchmark.py tests/test_agent.py -q
+python -m pytest tests/test_benchmark.py tests/test_benchmark_stats.py tests/test_benchmark_export.py tests/test_agent.py -q
 ```
 
 Recommended sequence (PDF):
@@ -190,6 +255,13 @@ Top Sellers, Sales, Reorder Advice, Chat, Benchmarking, Settings), the same benc
 flow (models/prompts/suite/mode/repeats → progress → live trace → summary →
 result rows → `.xlsx` export), product forecast drill-down, markdown chat with
 inline agent charts, and a bundled offline snapshot when the backend is down.
+The Benchmarking view also shows 95% CI columns, a failure-taxonomy stacked bar,
+a Pareto scatter (accuracy vs tokens), a cancel button for running jobs, and
+Markdown report downloads.
+
+Jobs are durable: `benchmark_results/jobs/{id}.json` (checkpoint) +
+`{id}.rows.jsonl` (append-only rows) let a restarted server list past jobs as
+`interrupted` with their finished rows intact, instead of returning 404.
 
 UI/UX decisions: a cool "inventory ledger" identity — `#edf1f3` canvas, white
 surfaces, `#142630` navy sidebar, `#1b2a33` ink, one deep-teal signal colour

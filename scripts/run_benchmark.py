@@ -16,15 +16,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.benchmark.runner import start_benchmark, get_job
 from src.benchmark.dataset import BENCHMARK_SUITES
-from src.config import LLM_BENCHMARK_MODELS
+from src.config import BENCHMARK_REPEATS, LLM_BENCHMARK_MODELS
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="InventraAI benchmark (Baseline vs Optimized, PDF §5)")
     ap.add_argument("--models", default=",".join(LLM_BENCHMARK_MODELS))
     ap.add_argument("--prompts", default="", help="Comma-separated ids e.g. p01,p02 (default: all)")
-    ap.add_argument("--repeats", type=int, default=1)
-    ap.add_argument("--mode", default="baseline", choices=["baseline", "optimized"])
+    ap.add_argument("--repeats", type=int, default=BENCHMARK_REPEATS)
+    ap.add_argument("--mode", default="baseline", choices=["baseline", "optimized", "routed"])
     ap.add_argument("--suite", default="v2", choices=["v1", "v2"])
     ap.add_argument("--smoke", action="store_true", help="Run only first 5 prompts of selected suite")
     args = ap.parse_args()

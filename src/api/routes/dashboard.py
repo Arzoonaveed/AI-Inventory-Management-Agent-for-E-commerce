@@ -14,7 +14,8 @@ from src.config import DATABASE_PATH, LLM_MODEL
 from src.services.dashboard_service import build_dashboard_payload, list_products_with_sales
 from src.services.forecast_service import forecast_demand, validate_forecast
 from src.services.inventory_service import get_product, list_low_stock, list_out_of_stock
-from src.services.reorder_service import recommend_all
+from src.services.llm_settings_service import resolve_model
+from src.services.reorder_service import recommend_all, what_if_analysis
 from src.services.sales_service import (
     daily_series,
     daily_totals,
@@ -39,10 +40,11 @@ _REORDER_TTL_SECONDS = 30.0
 
 @router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
+    ready = os.path.exists(DATABASE_PATH)
     return HealthResponse(
         status="ok",
-        model=LLM_MODEL,
-        database_ready=os.path.exists(DATABASE_PATH),
+        model=resolve_model()["model"] if ready else LLM_MODEL,
+        database_ready=ready,
     )
 
 
@@ -129,6 +131,23 @@ def reorder(
     items = recommend_all(limit=limit, only_needed=only_needed)
     _reorder_cache.update({"ts": now, "key": key, "items": items})
     return {"items": items}
+
+
+class WhatIfPayload(BaseModel):
+    sku: Optional[str] = None
+    product_id: Optional[int] = None
+    daily_sales: float = Field(ge=0, le=1_000_000, description="Hypothetical units sold per day")
+    planning_days: int = Field(default=30, ge=1, le=3650, description="Planning period in days")
+
+
+@router.post("/what-if")
+def what_if(payload: WhatIfPayload) -> dict:
+    """Hypothetical demand vs real stock. Read-only: never writes to the DB."""
+    result = what_if_analysis(product_id=payload.product_id, sku=payload.sku,
+                              daily_sales=payload.daily_sales, planning_days=payload.planning_days)
+    if "error" in result:
+        raise HTTPException(status_code=404, detail=result["error"])
+    return result
 
 
 @router.get("/import/template")

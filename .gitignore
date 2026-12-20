@@ -17,6 +17,8 @@ data/*.db
 data/*.sqlite
 data/backups/
 *.db-journal
+*.db-wal
+*.db-shm
 
 # Logs / results
 *.log

@@ -1,5 +1,5 @@
 import React from 'react';
-import { api, money, number, statusOf } from '../api.js';
+import { api, money, number, statusOf } from '../api';
 import { Modal, StatusBadge, Loading, ErrorState, FooterNote } from './Primitives.jsx';
 import { LineChart, lineDataset, PALETTE } from './Charts.jsx';
 

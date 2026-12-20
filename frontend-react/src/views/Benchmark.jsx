@@ -1,42 +1,81 @@
 import React from 'react';
-import { api, exportUrl, number } from '../api.js';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, exportUrl, number } from '../api';
 import { ViewHead, Panel, DataTable, Loading, ErrorState, StatCard, FooterNote } from '../components/Primitives.jsx';
 import Icon from '../components/Icon.jsx';
-import { BarChart, barDataset, PALETTE } from '../components/Charts.jsx';
+import { BarChart, barDataset, ScatterPlot, PALETTE } from '../components/Charts.jsx';
 
 const STATUS_TONE = { passed: 'ok', success: 'ok', failed: 'low', error: 'danger' };
+const TERMINAL = new Set(['done', 'failed', 'cancelled', 'interrupted']);
+const FAILURE_KINDS = ['ok', 'wrong_tools', 'empty_answer', 'timeout', 'http_error', 'exception'];
+const FAILURE_COLORS = {
+  ok: PALETTE.ok,
+  wrong_tools: PALETTE.warn,
+  empty_answer: PALETTE.info,
+  timeout: PALETTE.danger,
+  http_error: '#8a6b6b',
+  exception: PALETTE.ink,
+};
+
+const MODE_LABEL = {
+  baseline: 'Baseline (original prompt)',
+  optimized: 'Optimized (shorter context)',
+  routed: 'Routed (shorter prompt + relevant tools)',
+};
+
+const pctCi = (w) => (w && w.n ? `${w.p}% (${w.low}–${w.high})` : '—');
+const msCi = (ci) => (ci && ci.n
+  ? `${number(Math.round(ci.estimate))} ms (${number(Math.round(ci.ci_low))}–${number(Math.round(ci.ci_high))})`
+  : '—');
 
 export default function Benchmark() {
-  const [config, setConfig] = React.useState(null);
-  const [configError, setConfigError] = React.useState(null);
+  const queryClient = useQueryClient();
   const [suite, setSuite] = React.useState('v2');
   const [models, setModels] = React.useState([]);
   const [prompts, setPrompts] = React.useState([]);
   const [mode, setMode] = React.useState('baseline');
   const [repeats, setRepeats] = React.useState(1);
   const [jobId, setJobId] = React.useState(null);
-  const [job, setJob] = React.useState(null);
-  const [jobError, setJobError] = React.useState(null);
-  const [starting, setStarting] = React.useState(false);
-  const [latest, setLatest] = React.useState(null);
   const [showRows, setShowRows] = React.useState(false);
+  const seeded = React.useRef(false);
 
+  const configQuery = useQuery({ queryKey: ['benchmark', 'config'], queryFn: api.benchmarkConfig });
+  const latestQuery = useQuery({ queryKey: ['benchmark', 'latest'], queryFn: api.benchmarkLatest });
+  const jobQuery = useQuery({
+    queryKey: ['benchmark', 'job', jobId],
+    queryFn: () => api.benchmarkJob(jobId),
+    enabled: Boolean(jobId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status && TERMINAL.has(status) ? false : 700;
+    },
+  });
+
+  const startMutation = useMutation({
+    mutationFn: api.benchmarkRun,
+    onSuccess: (result) => setJobId(result.job_id),
+  });
+  const cancelMutation = useMutation({
+    mutationFn: () => api.benchmarkCancel(jobId),
+    onSuccess: () => jobQuery.refetch(),
+  });
+
+  const config = configQuery.data || null;
+  const configError = configQuery.error?.message || null;
+  const job = jobQuery.data || null;
+  const latest = latestQuery.data?.status === 'ok' ? latestQuery.data : null;
+  const jobError = jobQuery.error?.message || startMutation.error?.message || cancelMutation.error?.message || null;
+
+  // Seed the form once from the config (never clobber user selections).
   React.useEffect(() => {
-    let cancelled = false;
-    Promise.all([api.benchmarkConfig(), api.benchmarkLatest()])
-      .then(([cfg, last]) => {
-        if (cancelled) return;
-        setConfig(cfg);
-        const defaultSuite = cfg.default_suite || 'v2';
-        setSuite(defaultSuite);
-        setModels(cfg.models || []);
-        setPrompts(((cfg.suites || {})[defaultSuite]?.prompts || cfg.prompts || []).map((p) => p.id));
-        setRepeats(cfg.repeats_default || 1);
-        setLatest(last?.status === 'ok' ? last : null);
-      })
-      .catch((err) => !cancelled && setConfigError(err.message));
-    return () => { cancelled = true; };
-  }, []);
+    if (!config || seeded.current) return;
+    seeded.current = true;
+    const defaultSuite = config.default_suite || 'v2';
+    setSuite(defaultSuite);
+    setModels(config.models || []);
+    setPrompts((((config.suites || {})[defaultSuite]?.prompts) || config.prompts || []).map((p) => p.id));
+    setRepeats(config.repeats_default || 1);
+  }, [config]);
 
   React.useEffect(() => {
     if (!config) return;
@@ -44,53 +83,25 @@ export default function Benchmark() {
     setPrompts(((active?.prompts || [])).map((p) => p.id));
   }, [suite, config]);
 
+  // Keep the "last saved run" panel fresh when a job reaches a terminal state.
   React.useEffect(() => {
-    if (!jobId) return undefined;
-    let active = true;
-    let timer;
-    const poll = async () => {
-      try {
-        const data = await api.benchmarkJob(jobId);
-        if (!active) return;
-        setJob(data);
-        setJobError(null);
-        if (data.status === 'done' || data.status === 'failed') {
-          setLatest(data);
-          return;
-        }
-      } catch (err) {
-        if (active) setJobError(err.message);
-        return;
-      }
-      timer = setTimeout(poll, 700);
-    };
-    poll();
-    return () => { active = false; clearTimeout(timer); };
-  }, [jobId]);
+    if (job && TERMINAL.has(job.status)) {
+      queryClient.invalidateQueries({ queryKey: ['benchmark', 'latest'] });
+    }
+  }, [job, queryClient]);
 
   const activeSuite = config?.suites?.[suite];
   const suitePrompts = activeSuite?.prompts || config?.prompts || [];
-  const running = job && job.status !== 'done' && job.status !== 'failed';
+  const running = Boolean(job) && !TERMINAL.has(job.status);
+  const starting = startMutation.isPending;
 
-  const start = async () => {
+  const start = () => {
     if (!models.length || !prompts.length) return;
-    setStarting(true);
-    setJobError(null);
-    setJob(null);
-    try {
-      const result = await api.benchmarkRun({
-        models,
-        prompt_ids: prompts,
-        suite,
-        mode,
-        repeats,
-      });
-      setJobId(result.job_id);
-    } catch (err) {
-      setJobError(err.message);
-    } finally {
-      setStarting(false);
-    }
+    startMutation.mutate({ models, prompt_ids: prompts, suite, mode, repeats });
+  };
+
+  const cancel = () => {
+    if (jobId) cancelMutation.mutate();
   };
 
   const toggle = (setter) => (value) => setter((prev) =>
@@ -99,7 +110,14 @@ export default function Benchmark() {
   const toggleModels = toggle(setModels);
   const togglePrompts = toggle(setPrompts);
 
-  const summaryRows = Object.entries(job?.summary || {}).map(([model, s]) => ({ model, ...s }));
+  const summaryRows = Object.entries(job?.summary || {}).map(([model, s]) => ({
+    model,
+    ...s,
+    ...(job?.stats?.models?.[model] || {}),
+  }));
+  const stats = job?.stats || null;
+  const statsRows = stats?.models ? Object.entries(stats.models).map(([model, s]) => ({ model, ...s })) : [];
+  const paretoTokens = stats?.pareto?.accuracy_vs_tokens || [];
   const traceEvents = job?.trace || [];
   const results = job?.results || [];
 
@@ -173,7 +191,7 @@ export default function Benchmark() {
                 <span className="field-label">Mode</span>
                 <select className="select" value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Prompt mode">
                   {(config.modes || ['baseline', 'optimized']).map((m) => (
-                    <option key={m} value={m}>{m === 'baseline' ? 'Baseline (original prompt)' : 'Optimized (shorter context)'}</option>
+                    <option key={m} value={m}>{MODE_LABEL[m] || m}</option>
                   ))}
                 </select>
               </label>
@@ -194,6 +212,9 @@ export default function Benchmark() {
               <button className="btn sm ghost" onClick={() => setPrompts(suitePrompts.slice(0, 5).map((p) => p.id))}>Smoke (first 5)</button>
               <a className="btn sm ghost" href={exportUrl('/api/benchmark/export/latest')} download>
                 <Icon name="download" /> Export latest (.xlsx)
+              </a>
+              <a className="btn sm ghost" href={exportUrl('/api/benchmark/report/latest')} download>
+                <Icon name="download" /> Export latest (.md)
               </a>
             </div>
             <p className="subtle" style={{ marginTop: 12 }}>
@@ -217,6 +238,18 @@ export default function Benchmark() {
                 <div className="subtle" style={{ marginTop: 8 }}>
                   {job.current_prompt || (job.status === 'done' ? 'All runs finished.' : 'Preparing the first run…')}
                   {job.file && <> · Evidence: <span className="code">{job.file}</span></>}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                  {running && (
+                    <button className="btn sm danger" onClick={cancel} disabled={Boolean(job.cancel_requested) || cancelMutation.isPending}>
+                      <Icon name="close" /> {job.cancel_requested ? 'Cancelling…' : 'Cancel run'}
+                    </button>
+                  )}
+                  {!running && jobId && (
+                    <a className="btn sm ghost" href={exportUrl(`/api/benchmark/report/${jobId}`)} download>
+                      <Icon name="download" /> Report (.md)
+                    </a>
+                  )}
                 </div>
                 {job.error && <div className="subtle" style={{ color: 'var(--danger)', marginTop: 6 }}>{job.error}</div>}
               </Panel>
@@ -245,20 +278,30 @@ export default function Benchmark() {
 
               {summaryRows.length > 0 && (
                 <>
-                  <Panel title="Model summary" note="Lower latency = faster · higher accuracy = better">
+                  <Panel title="Model summary" note="Mean with 95% CI · lower latency = faster · higher accuracy = better">
                     <DataTable
                       columns={[
                         { key: 'model', label: 'Model' },
                         { key: 'total', label: 'Runs', num: true },
-                        { key: 'success_rate', label: 'Success %', num: true, render: (r) => `${r.success_rate}%` },
-                        { key: 'tool_accuracy', label: 'Tool accuracy %', num: true, render: (r) => `${r.tool_accuracy}%` },
-                        { key: 'median_latency_ms', label: 'Median ms', num: true, render: (r) => number(Math.round(r.median_latency_ms)) },
-                        { key: 'p95_latency_ms', label: 'p95 ms', num: true, render: (r) => number(Math.round(r.p95_latency_ms)) },
+                        {
+                          key: 'success_rate', label: 'Success %', num: true,
+                          render: (r) => (r.success_rate_pct ? pctCi(r.success_rate_pct) : `${r.success_rate ?? 0}%`),
+                        },
+                        {
+                          key: 'tool_accuracy', label: 'Tool accuracy %', num: true,
+                          render: (r) => (r.tool_accuracy_pct ? pctCi(r.tool_accuracy_pct) : `${r.tool_accuracy ?? 0}%`),
+                        },
+                        {
+                          key: 'median_latency_ms', label: 'Median ms', num: true,
+                          render: (r) => (r.latency_median_ms ? msCi(r.latency_median_ms) : number(Math.round(r.median_latency_ms || 0))),
+                        },
+                        { key: 'p95_latency_ms', label: 'p95 ms', num: true, render: (r) => number(Math.round(r.p95_latency_ms || 0)) },
                         { key: 'avg_steps', label: 'Avg steps', num: true },
-                        { key: 'avg_tokens', label: 'Tokens*', num: true, render: (r) => number(Math.round(r.avg_tokens)) },
+                        { key: 'avg_tokens', label: 'Tokens*', num: true, render: (r) => number(Math.round(r.avg_tokens || 0)) },
+                        { key: 'cost_usd', label: 'Cost USD', num: true, render: (r) => (r.cost_usd == null ? 'n/a' : `$${r.cost_usd.toFixed(4)}`) },
                         {
                           key: 'forecast_mae', label: 'Forecast MAE', num: true,
-                          render: (r) => r.forecast_mae == null ? '—' : r.forecast_mae,
+                          render: (r) => (r.forecast_mae == null ? '—' : r.forecast_mae),
                         },
                       ]}
                       rows={summaryRows}
@@ -289,6 +332,37 @@ export default function Benchmark() {
                       />
                     </Panel>
                   </div>
+
+                  {statsRows.length > 0 && (
+                    <div className="grid charts">
+                      <Panel title="Failure taxonomy" note="Why rows failed (stacked)">
+                        <BarChart
+                          stacked
+                          labels={statsRows.map((r) => r.model)}
+                          datasets={FAILURE_KINDS.map((kind) => barDataset(
+                            kind,
+                            statsRows.map((r) => (r.failures || {})[kind] || 0),
+                            FAILURE_COLORS[kind],
+                          ))}
+                        />
+                      </Panel>
+                      <Panel title="Pareto frontier" note="Accuracy vs token cost · green = non-dominated">
+                        <ScatterPlot
+                          xLabel="Avg tokens"
+                          yLabel="Tool accuracy %"
+                          tooltipLabel={(ctx) => `${ctx.raw.model}: ${ctx.raw.y}% accuracy · ${number(ctx.raw.x)} tokens`}
+                          datasets={[{
+                            label: 'Model',
+                            data: (stats?.points || []).map((p) => ({ x: p.avg_tokens, y: p.accuracy, model: p.model })),
+                            backgroundColor: (stats?.points || []).map((p) => (paretoTokens.includes(p.model) ? PALETTE.ok : PALETTE.info)),
+                            borderColor: (stats?.points || []).map((p) => (paretoTokens.includes(p.model) ? PALETTE.ok : PALETTE.info)),
+                            pointRadius: (stats?.points || []).map((p) => (paretoTokens.includes(p.model) ? 7 : 4)),
+                            pointHoverRadius: 8,
+                          }]}
+                        />
+                      </Panel>
+                    </div>
+                  )}
                 </>
               )}
 

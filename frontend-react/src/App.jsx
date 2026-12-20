@@ -1,5 +1,5 @@
 import React from 'react';
-import { loadDashboard } from './api.js';
+import { loadDashboard } from './api';
 import Icon from './components/Icon.jsx';
 import { Loading, ErrorState, Modal } from './components/Primitives.jsx';
 import ProductModal from './components/ProductModal.jsx';

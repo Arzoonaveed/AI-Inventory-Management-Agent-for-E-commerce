@@ -1,10 +1,12 @@
 import React from 'react';
-import { api, money, number } from '../api.js';
+import { api, money, number } from '../api';
 import { ViewHead, Panel, DataTable, StatusBadge, Loading, ErrorState, FooterNote } from '../components/Primitives.jsx';
 
 export default function Reorder({ mode, onSelectProduct }) {
   const [onlyNeeded, setOnlyNeeded] = React.useState(true);
   const [state, setState] = React.useState({ loading: true, error: null, items: [] });
+  const [whatIfForm, setWhatIfForm] = React.useState({ sku: '', daily_sales: 10, planning_days: 30 });
+  const [whatIfState, setWhatIfState] = React.useState({ busy: false, error: null, result: null });
 
   const load = React.useCallback(() => {
     let cancelled = false;
@@ -22,6 +24,23 @@ export default function Reorder({ mode, onSelectProduct }) {
     acc[r.urgency] = (acc[r.urgency] || 0) + 1;
     return acc;
   }, {}), [items]);
+
+  const runWhatIf = async (e) => {
+    e.preventDefault();
+    const sku = whatIfForm.sku.trim();
+    if (!sku) return;
+    setWhatIfState((s) => ({ ...s, busy: true, error: null }));
+    try {
+      const result = await api.whatIf({
+        sku,
+        daily_sales: Number(whatIfForm.daily_sales) || 0,
+        planning_days: Number(whatIfForm.planning_days) || 30,
+      });
+      setWhatIfState({ busy: false, error: null, result });
+    } catch (err) {
+      setWhatIfState({ busy: false, error: err.message, result: null });
+    }
+  };
 
   return (
     <div className="view">
@@ -69,6 +88,70 @@ export default function Reorder({ mode, onSelectProduct }) {
               <div className="stat-hint">Recommended total</div>
             </div>
           </div>
+
+          <Panel title="What-if analysis" note="Hypothetical demand vs current stock · read-only, nothing is changed">
+            <form className="settings-form-row" style={{ marginTop: 0 }} onSubmit={runWhatIf}>
+              <label className="field">
+                <span className="field-label">Product</span>
+                <input
+                  className="input" placeholder="SKU or name (e.g. SKU-0001)"
+                  value={whatIfForm.sku} aria-label="Product SKU or name"
+                  onChange={(e) => setWhatIfForm((f) => ({ ...f, sku: e.target.value }))}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Daily sales (units)</span>
+                <input
+                  className="input" type="number" min="0" step="0.5"
+                  value={whatIfForm.daily_sales} aria-label="Hypothetical daily sales"
+                  onChange={(e) => setWhatIfForm((f) => ({ ...f, daily_sales: e.target.value }))}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Planning period (days)</span>
+                <input
+                  className="input" type="number" min="1" max="3650"
+                  value={whatIfForm.planning_days} aria-label="Planning period in days"
+                  onChange={(e) => setWhatIfForm((f) => ({ ...f, planning_days: e.target.value }))}
+                />
+              </label>
+              <button className="btn primary" type="submit" disabled={whatIfState.busy || !whatIfForm.sku.trim()}>
+                {whatIfState.busy ? 'Calculating…' : 'Simulate'}
+              </button>
+            </form>
+
+            {whatIfState.error && (
+              <div className="banner" style={{ marginTop: 12 }}><div>{whatIfState.error}</div></div>
+            )}
+
+            {whatIfState.result && (
+              <>
+                <div className="kv-grid" style={{ marginTop: 14 }}>
+                  {[
+                    ['Product', `${whatIfState.result.name} (${whatIfState.result.sku})`],
+                    ['On hand', number(whatIfState.result.current_stock)],
+                    ['Expected demand', number(whatIfState.result.expected_demand)],
+                    ['Safety stock', number(whatIfState.result.safety_stock)],
+                    ['Coverage', whatIfState.result.coverage_days == null ? '—' : `${whatIfState.result.coverage_days} days`],
+                    ['Projected stock', number(whatIfState.result.projected_stock_after)],
+                    ['Urgency', (
+                      <StatusBadge
+                        status={whatIfState.result.urgency === 'LOW' ? 'ok' : whatIfState.result.urgency.toLowerCase()}
+                        label={whatIfState.result.urgency}
+                      />
+                    )],
+                    ['Recommended order', number(whatIfState.result.recommended_reorder_qty)],
+                  ].map(([key, value]) => (
+                    <div className="kv-item" key={key}>
+                      <div className="kv-key">{key}</div>
+                      <div className="kv-val">{value}</div>
+                    </div>
+                  ))}
+                </div>
+                <p className="subtle" style={{ marginTop: 10 }}>{whatIfState.result.explanation}</p>
+              </>
+            )}
+          </Panel>
 
           <Panel title="Recommendations" note="Most urgent first" flush>
             <DataTable

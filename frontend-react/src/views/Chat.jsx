@@ -1,7 +1,7 @@
 import React from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { api } from '../api.js';
+import { api } from '../api';
 import Icon from '../components/Icon.jsx';
 import { Modal } from '../components/Primitives.jsx';
 import { BarChart, LineChart, DoughnutChart, barDataset, lineDataset, PALETTE } from '../components/Charts.jsx';
@@ -100,6 +100,7 @@ export default function Chat({ mode }) {
   const [activeId, setActiveId] = React.useState(() => readStored()[0]?.id || null);
   const [draft, setDraft] = React.useState('');
   const [sending, setSending] = React.useState(false);
+  const [progress, setProgress] = React.useState([]);
   const [pendingDelete, setPendingDelete] = React.useState(null);
   const scrollRef = React.useRef(null);
   const abortRef = React.useRef(null);
@@ -169,8 +170,30 @@ export default function Chat({ mode }) {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    setProgress([]);
     try {
-      const result = await api.chat(text, history.slice(-40), controller.signal);
+      let result = null;
+      let streamError = null;
+      const onEvent = (ev) => {
+        if (ev.event === 'tool_call' && ev.tools?.length) {
+          setProgress((prev) => [...prev, `Calling ${ev.tools.join(', ')}…`]);
+        } else if (ev.event === 'tool_result') {
+          setProgress((prev) => [...prev, `✓ ${ev.tool || 'tool'}`]);
+        } else if (ev.event === 'result') {
+          result = ev;
+        } else if (ev.event === 'error') {
+          streamError = new Error(ev.detail || 'Agent error');
+        }
+      };
+      try {
+        await api.chatStream({ message: text, history: history.slice(-40), signal: controller.signal, onEvent });
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+        // Older backend or a proxy that buffers SSE: fall back to one-shot chat.
+        result = await api.chat(text, history.slice(-40), controller.signal);
+      }
+      if (streamError) throw streamError;
+      if (!result) throw new Error('The agent returned no answer.');
       setConversations((prev) => prev.map((c) => (c.id === convId
         ? {
             ...c,
@@ -201,6 +224,7 @@ export default function Chat({ mode }) {
         : c)));
     } finally {
       setSending(false);
+      setProgress([]);
       abortRef.current = null;
     }
   };
@@ -266,7 +290,15 @@ export default function Chat({ mode }) {
                     <div className="chat-avatar">AI</div>
                     <div className="chat-bubble">
                       <span className="chat-author">Arzo · Inventory agent</span>
-                      <span className="chat-typing"><span /><span /><span /></span>
+                      {progress.length > 0 ? (
+                        <div style={{ marginTop: 6 }}>
+                          {progress.map((line, i) => (
+                            <div className="cell-sub" key={i}>{line}</div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="chat-typing"><span /><span /><span /></span>
+                      )}
                     </div>
                   </div>
                 )}

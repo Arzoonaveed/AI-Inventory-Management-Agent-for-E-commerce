@@ -24,6 +24,7 @@ from src.tools.reorder_tools import (
     tool_recommend_all,
     tool_recommend_reorder,
     tool_reorder_summary,
+    tool_what_if,
 )
 from src.tools.sales_tools import (
     tool_daily_sales,
@@ -133,6 +134,16 @@ def reorder_summary() -> dict:
 
 
 @tool
+def what_if_simulate(product_name_or_sku: str, daily_sales: float, planning_days: int = 30) -> dict:
+    """Hypothetical 'what-if' analysis for one product: if it sells `daily_sales`
+    units per day for `planning_days`, what is the expected demand, stock
+    coverage, stockout risk and recommended reorder quantity? Read-only
+    simulation - it does NOT change inventory. Use for questions like
+    'what if SKU-0001 sells 12 per day for 2 weeks?'."""
+    return tool_what_if(product_name_or_sku, daily_sales, planning_days)
+
+
+@tool
 def daily_sales_data(days: int = 30) -> list:
     """Daily units and revenue for the last N days (chart-ready series).
     Use as the data source before calling a chart tool."""
@@ -184,6 +195,7 @@ AGENT_TOOLS = [
     recommend_reorder,
     recommend_all_reorders,
     reorder_summary,
+    what_if_simulate,
     daily_sales_data,
     product_sales_data,
     make_bar_chart,

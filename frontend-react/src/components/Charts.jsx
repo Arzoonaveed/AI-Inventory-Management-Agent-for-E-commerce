@@ -12,7 +12,7 @@ import {
   Legend,
   Title,
 } from 'chart.js';
-import { Line, Bar, Doughnut } from 'react-chartjs-2';
+import { Line, Bar, Doughnut, Scatter } from 'react-chartjs-2';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Filler, Tooltip, Legend, Title);
 
@@ -76,20 +76,59 @@ export function LineChart({ labels, datasets, height = 'chart-md', options, titl
   );
 }
 
-export function BarChart({ labels, datasets, height = 'chart-md', options, horizontal = false }) {
-  const opts = horizontal
-    ? merge({
-        indexAxis: 'y',
-        scales: {
-          x: { beginAtZero: true, ticks: TEXT, grid: { color: PALETTE.grid } },
-          y: { ticks: TEXT, grid: { display: false } },
-        },
-        plugins: { legend: { display: datasets.length < 2 } },
-      })
-    : merge(options);
+export function BarChart({ labels, datasets, height = 'chart-md', options, horizontal = false, stacked = false }) {
+  let opts;
+  if (horizontal) {
+    opts = merge({
+      indexAxis: 'y',
+      scales: {
+        x: { beginAtZero: true, ticks: TEXT, grid: { color: PALETTE.grid } },
+        y: { ticks: TEXT, grid: { display: false } },
+      },
+      plugins: { legend: { display: datasets.length < 2 } },
+    });
+  } else {
+    opts = merge(options);
+    if (stacked) {
+      opts.scales = {
+        x: { stacked: true, ticks: TEXT, grid: { color: PALETTE.grid } },
+        y: { stacked: true, beginAtZero: true, ticks: TEXT, grid: { color: PALETTE.grid } },
+      };
+    }
+  }
   return (
     <div className={`chart-box ${height}`}>
       <Bar data={{ labels, datasets }} options={opts} />
+    </div>
+  );
+}
+
+/** Scatter for Pareto views (accuracy vs cost/latency). Points may carry
+ *  extra fields (e.g. model) for the tooltip callback. */
+export function ScatterPlot({ datasets, xLabel, yLabel, height = 'chart-md', tooltipLabel }) {
+  const opts = merge({
+    interaction: { mode: 'nearest', intersect: true },
+    plugins: {
+      tooltip: {
+        ...baseOptions.plugins.tooltip,
+        callbacks: tooltipLabel ? { label: tooltipLabel } : undefined,
+      },
+    },
+    scales: {
+      x: {
+        title: xLabel ? { display: true, text: xLabel, ...TEXT } : undefined,
+        ticks: TEXT, grid: { color: PALETTE.grid }, border: { color: PALETTE.grid },
+      },
+      y: {
+        beginAtZero: true,
+        title: yLabel ? { display: true, text: yLabel, ...TEXT } : undefined,
+        ticks: TEXT, grid: { color: PALETTE.grid }, border: { color: PALETTE.grid },
+      },
+    },
+  });
+  return (
+    <div className={`chart-box ${height}`}>
+      <Scatter data={{ datasets }} options={opts} />
     </div>
   );
 }
@@ -147,5 +186,16 @@ export function barDataset(label, values, color = PALETTE.accent) {
     borderWidth: 1,
     borderRadius: 1,
     maxBarThickness: 42,
+  };
+}
+
+export function scatterDataset(label, points, color = PALETTE.info) {
+  return {
+    label,
+    data: points,
+    backgroundColor: color,
+    borderColor: color,
+    pointRadius: 5,
+    pointHoverRadius: 7,
   };
 }

@@ -34,6 +34,7 @@ alongside it.
 cd frontend-react
 npm install                 # one-time
 npm run dev                 # http://localhost:5173
+npm run typecheck           # tsc --noEmit (typed modules only)
 ```
 
 In dev, Vite proxies `/api` → `http://127.0.0.1:8000`, so start the backend in
@@ -79,11 +80,12 @@ frontend-react/
 ├── index.html
 ├── package.json
 ├── vite.config.js          # /api proxy for dev
+├── tsconfig.json           # incremental TS (allowJs: views stay JSX for now)
 ├── .gitignore              # node_modules, dist, env, logs
 └── src/
-    ├── main.jsx
+    ├── main.jsx            # entry + TanStack QueryClientProvider
     ├── App.jsx             # shell, navigation, view routing
-    ├── api.js              # fetch client + snapshot fallback + formatters
+    ├── api.ts              # typed fetch client + SSE chat stream + formatters
     ├── data/snapshot.json  # offline fallback payload
     ├── styles/
     │   ├── tokens.css      # design tokens (palette, spacing, type)
@@ -114,9 +116,14 @@ frontend-react/
   services. The language model only routes tools and narrates results; chat
   charts are rendered from the exact `labels`/`values` the agent returns.
 - **Benchmarking.** Model/prompt selection, Baseline vs Optimized mode, live
-  progress, agent trace, per-model summary, result rows, and `.xlsx` export all
-  use the same endpoints as the original page. Evidence is written by the
-  backend to `benchmark_results/`.
+  progress, agent trace, per-model summary with 95% CIs, failure taxonomy and
+  Pareto charts, cancel, and `.xlsx` / `.md` export all use the same endpoints
+  as the original page. Evidence is written by the backend to
+  `benchmark_results/`. Server state (config, latest run, live job polling) is
+  managed by **TanStack Query** instead of hand-rolled effects.
+- **Streaming chat.** Arzo streams over SSE (`/api/chat/stream`): tool-call
+  progress lines appear live, then the final answer/charts. If SSE is
+  unavailable the client silently falls back to `POST /api/chat`.
 - **Conversations.** Chat history is stored in `localStorage` in this browser
   only. Deleting a conversation asks for confirmation.
 - **Offline snapshot.** Generated from `frontend/js/data.js`; regenerate with:

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import math
 import statistics
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -36,19 +37,40 @@ from pathlib import Path
 from typing import Any
 
 from src.agent.graph import VALID_MODES, ask_agent, create_inventory_agent
+from src.agent.routing import route_tools
 from src.agent.tracing import BenchmarkTrace
 from src.benchmark.dataset import BENCHMARK_PROMPTS, BENCHMARK_PROMPTS_V2, BENCHMARK_SUITES, DEFAULT_SUITE
-from src.config import BENCHMARK_OUTPUT_DIR, LLM_BENCHMARK_MODELS, build_run_metadata
+from src.benchmark.stats import analyze_results
+from src.config import (
+    BENCHMARK_MODEL_PRICES,
+    BENCHMARK_OUTPUT_DIR,
+    BENCHMARK_TEMPERATURE,
+    BENCHMARK_WARMUP,
+    LLM_BENCHMARK_MODELS,
+    build_run_metadata,
+)
+from src.services.llm_settings_service import list_model_names, resolve_model
 
 # Typing helper
 from typing import Any, Optional
 
 _lock = threading.Lock()
 _jobs: dict[str, dict] = {}
+_cancel_events: dict[str, threading.Event] = {}
+# Durability: a checkpoint JSON + an append-only rows JSONL per job, so a
+# server restart never loses a long benchmark. Restored jobs come back as
+# "interrupted" (a thread cannot be resumed) but their rows stay exportable.
+_JOBS_DIR = Path(BENCHMARK_OUTPUT_DIR) / "jobs"
+_MAX_RESTORED_JOBS = 20
 
 # Prompts whose quality is judged by forecast error (deterministic Python,
 # not LLM opinion). See forecast_service.validate_forecast().
 _FORECAST_IDS = {"p10", "p11", "p12", "c07", "c08", "c19"}
+
+# Anti-hallucination cases: a wrong answer must fail even if a tool ran.
+_GUARDRAIL_IDS = {"p20", "c20"}
+_NOT_FOUND_PHRASES = ("not found", "no product", "does not exist", "no matching product",
+                      "couldn't find", "could not find")
 
 
 # ---------------------------------------------------------------- helpers ---
@@ -68,10 +90,34 @@ def _score_tools(expected: list[str], called: list[str], expected_any: list[list
 def _estimate_tokens(text: str) -> int:
     """Consistent token proxy: chars // 4 (matches PDF allowance).
 
-    Used when the provider does not return usage counts. It is only
-    ever compared between models/modes, never quoted as a vendor bill.
+    Used only when the provider does not return usage counts. It is
+    compared between models/modes, never quoted as a vendor bill.
     """
     return max(0, len(text or "") // 4)
+
+
+def _guardrail_ok(prompt: dict, answer: str) -> bool:
+    """Anti-hallucination check for the not-found cases (p20/c20).
+
+    The answer must say the product is absent; inventing stock/price for an
+    unknown SKU fails the case even when a tool was called.
+    """
+    if prompt.get("id") not in _GUARDRAIL_IDS:
+        return True
+    lowered = (answer or "").lower()
+    return any(phrase in lowered for phrase in _NOT_FOUND_PHRASES)
+
+
+def _release_model(model: str) -> None:
+    """Best-effort `ollama stop` for LOCAL models so VRAM is freed between
+    candidates. No-op for cloud endpoints or when the Ollama CLI is absent."""
+    try:
+        base_url = resolve_model(model).get("base_url") or ""
+        if not any(host in base_url for host in ("localhost", "127.0.0.1")):
+            return
+        subprocess.run(["ollama", "stop", model], capture_output=True, timeout=15, check=False)
+    except Exception:
+        pass
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -122,13 +168,18 @@ def _aggregate(results: list[dict]) -> dict:
     empty = {
         "total": 0, "success_rate": 0.0, "tool_accuracy": 0.0,
         "avg_latency_ms": 0.0, "median_latency_ms": 0.0, "p95_latency_ms": 0.0,
-        "avg_steps": 0.0, "avg_tokens": 0.0, "forecast_mae": None, "forecast_mape": None,
+        "avg_steps": 0.0, "avg_tokens": 0.0, "token_source": "none",
+        "forecast_mae": None, "forecast_mape": None,
     }
     if not results:
         return empty
     latencies = [float(r.get("latency_ms", 0.0)) for r in results]
     steps = [float(r.get("steps", 0)) for r in results]
-    tokens = [float(r.get("tokens_proxy", 0)) for r in results]
+    # Real provider counts win; the chars/4 proxy is a clearly-labelled fallback.
+    actual_tokens = [float(r["tokens_total"]) for r in results if r.get("tokens_total") is not None]
+    proxy_tokens = [float(r.get("tokens_proxy") or 0) for r in results]
+    tokens = actual_tokens or proxy_tokens
+    token_source = "actual" if actual_tokens else ("proxy" if proxy_tokens else "none")
     forecasts = [r for r in results if r.get("forecast_metrics")]
     forecast_mae = forecast_mape = None
     if forecasts:
@@ -149,9 +200,122 @@ def _aggregate(results: list[dict]) -> dict:
         "p95_latency_ms": round(_percentile(latencies, 95), 1) if latencies else 0.0,
         "avg_steps": round(statistics.mean(steps), 2) if steps else 0.0,
         "avg_tokens": round(statistics.mean(tokens), 1) if tokens else 0.0,
+        "token_source": token_source,
         "forecast_mae": forecast_mae,
         "forecast_mape": forecast_mape,
     }
+
+
+# -------------------------------------------------------------- durability --
+def _checkpoint_payload(job: dict) -> dict:
+    """Compact, restart-safe view of a job (no rows, no trace events)."""
+    summary = {}
+    for model, s in (job.get("summary") or {}).items():
+        summary[model] = {k: v for k, v in s.items() if k != "rows"}
+    return {
+        "id": job.get("id"),
+        "status": job.get("status"),
+        "mode": job.get("mode"),
+        "suite": job.get("suite"),
+        "custom_questions": job.get("custom_questions", []),
+        "models": job.get("models", []),
+        "prompt_ids": job.get("prompt_ids", []),
+        "repeats": job.get("repeats", 1),
+        "total": job.get("total", 0),
+        "done": job.get("done", 0),
+        "progress_pct": job.get("progress_pct", 0.0),
+        "current_model": job.get("current_model", ""),
+        "current_prompt": job.get("current_prompt", ""),
+        "cancel_requested": bool(job.get("cancel_requested")),
+        "summary": summary,
+        "stats": job.get("stats", {}),
+        "metadata": job.get("metadata") or {},
+        "error": job.get("error", ""),
+        "file": job.get("file", ""),
+        "started_at": job.get("started_at", ""),
+        "finished_at": job.get("finished_at", ""),
+    }
+
+
+def _job_paths(job_id: str) -> tuple[Path, Path]:
+    _JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    return _JOBS_DIR / f"{job_id}.json", _JOBS_DIR / f"{job_id}.rows.jsonl"
+
+
+def _persist_checkpoint(job_id: str) -> None:
+    """Atomically write the compact job checkpoint (best effort)."""
+    with _lock:
+        job = _jobs.get(job_id)
+        if not job:
+            return
+        payload = _checkpoint_payload(job)
+    try:
+        path, _ = _job_paths(job_id)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass  # durability is best-effort; never kill a run over disk I/O
+
+
+def _append_row(job_id: str, row: dict) -> None:
+    """Append one finished row to the job's JSONL (trace excluded)."""
+    try:
+        _, path = _job_paths(job_id)
+        clean = {k: v for k, v in row.items() if k != "trace"}
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(clean, default=str) + "\n")
+    except Exception:
+        pass
+
+
+def _restore_jobs() -> None:
+    """Reload recent job checkpoints + rows after a restart."""
+    try:
+        if not _JOBS_DIR.is_dir():
+            return
+        files = sorted(_JOBS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime,
+                       reverse=True)[:_MAX_RESTORED_JOBS]
+        for path in files:
+            try:
+                job = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            job_id = job.get("id")
+            if not job_id or job_id in _jobs:
+                continue
+            results: list[dict] = []
+            rows_path = path.with_name(f"{job_id}.rows.jsonl")
+            if rows_path.is_file():
+                for line in rows_path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line:
+                        try:
+                            results.append(json.loads(line))
+                        except Exception:
+                            pass
+            if job.get("status") in ("running", "queued"):
+                job["status"] = "interrupted"
+                job["error"] = ("Server restarted while this job was running. "
+                                "Finished rows were kept; start a new run to complete it.")
+            job["results"] = results
+            job["done"] = len(results)
+            models = job.get("models") or []
+            if results:
+                summary = {}
+                for model in models:
+                    model_rows = [r for r in results if r.get("model") == model]
+                    summary[model] = {**_aggregate(model_rows), "rows": model_rows}
+                job["summary"] = summary
+                if not job.get("stats"):
+                    try:
+                        job["stats"] = analyze_results(
+                            results, models=models, price_map=BENCHMARK_MODEL_PRICES)
+                    except Exception:
+                        job["stats"] = {}
+            _jobs[job_id] = job
+    except Exception:
+        pass
 
 
 # ------------------------------------------------------------------ engine --
@@ -167,19 +331,13 @@ def run_single(agent, prompt: dict, model: str, mode: str = "baseline", trace: A
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         answer = (result.get("answer") or "").strip()
         tools = result.get("tools") or []
-        ok = bool(answer)
+        usage = result.get("usage") or {}
         tool_ok = _score_tools(prompt.get("expected_tools") or [], tools, prompt.get("expected_any") or [])
-        # p20 guardrail: must not invent stock for a non-existent SKU.
-        if prompt["id"] == "p20" and ok:
-            lowered = answer.lower()
-            if "not found" not in lowered and "no product" not in lowered and "does not exist" not in lowered:
-                # Only fail the quality check, keep the raw answer for audit.
-                # If the model hallucinated a number, tool_accuracy stays False.
-                if any(ch.isdigit() for ch in answer) and not tool_ok:
-                    pass
-                elif "units" in lowered and "not found" not in lowered:
-                    # Heuristic only: flagged for viva review, not auto-fail.
-                    pass
+        guard_ok = _guardrail_ok(prompt, answer)
+        # Success = non-empty answer AND at least one real tool call AND the
+        # anti-hallucination guardrail. A bare text answer is not success,
+        # otherwise a model that ignores the tools scores 100%.
+        ok = bool(answer) and bool(tools) and guard_ok
         forecast_metrics = _forecast_reference() if prompt["id"] in _FORECAST_IDS else {}
         return {
             "id": prompt["id"],
@@ -190,11 +348,15 @@ def run_single(agent, prompt: dict, model: str, mode: str = "baseline", trace: A
             "status": "passed" if (ok and tool_ok) else ("success" if ok else "failed"),
             "success": ok,
             "tool_accuracy": tool_ok,
+            "guardrail_ok": guard_ok,
             "tools_called": tools,
             "expected_tools": prompt.get("expected_tools") or [],
             "expected_any": prompt.get("expected_any") or [],
             "steps": result.get("steps", 0),
             "latency_ms": latency_ms,
+            "tokens_in": usage.get("input_tokens"),
+            "tokens_out": usage.get("output_tokens"),
+            "tokens_total": usage.get("total_tokens"),
             "tokens_proxy": _estimate_tokens(prompt["question"] + " " + answer),
             "forecast_metrics": forecast_metrics,
             "answer_preview": answer[:400],
@@ -211,11 +373,15 @@ def run_single(agent, prompt: dict, model: str, mode: str = "baseline", trace: A
             "status": "error",
             "success": False,
             "tool_accuracy": False,
+            "guardrail_ok": False,
             "tools_called": [],
             "expected_tools": prompt.get("expected_tools") or [],
             "expected_any": prompt.get("expected_any") or [],
             "steps": 0,
             "latency_ms": latency_ms,
+            "tokens_in": None,
+            "tokens_out": None,
+            "tokens_total": None,
             "tokens_proxy": _estimate_tokens(prompt["question"]),
             "forecast_metrics": {},
             "answer_preview": "",
@@ -259,6 +425,7 @@ def _save_run(job: dict) -> Path:
         "prompt_ids": job.get("prompt_ids", []),
         "repeats": job.get("repeats", 1),
         "summary": job.get("summary", {}),
+        "stats": job.get("stats", {}),
         "results": job.get("results", []),
     }
     path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
@@ -283,24 +450,55 @@ def run_benchmark_job(job_id: str, models: list[str], prompt_ids: list[str] | No
     with _lock:
         job["total"] = total_runs
 
+    cancel_event = _cancel_events.get(job_id)
     results: list[dict] = []
     done = 0
+    agent_cache: dict[tuple, Any] = {}
+
+    def agent_for(model: str, prompt: dict) -> Any:
+        """One agent per (model, mode, routed tool set); LLM clients are cached."""
+        tools = tuple(route_tools(prompt["question"])) if mode == "routed" else ()
+        key = (model, mode, tools)
+        if key not in agent_cache:
+            agent_cache[key] = create_inventory_agent(
+                model_name=model,
+                mode=mode,
+                temperature=BENCHMARK_TEMPERATURE,
+                tool_names=list(tools) or None,
+            )
+        return agent_cache[key]
+
+    warmup_prompt = {"id": "warmup", "question": "Warm-up. Reply with the single word OK.",
+                     "category": "warmup", "expected_tools": [], "expected_any": []}
     try:
         for model in models:
-            agent = create_inventory_agent(model_name=model, mode=mode)
+            if cancel_event is not None and cancel_event.is_set():
+                break
             with _lock:
                 if model not in job["summary"]:
                     job["summary"][model] = {**_aggregate([]), "rows": []}
                 job["current_model"] = model
+                job["current_prompt"] = f"[{resolved_suite}/{mode}] [{model}] warm-up (excluded)"
+            # Warm-up call: never recorded, so model loading / cold start is
+            # not counted as task time.
+            if BENCHMARK_WARMUP:
+                try:
+                    run_single(agent_for(model, warmup_prompt), warmup_prompt, model, mode=mode)
+                except Exception:
+                    pass
             for _rep in range(1, max(1, repeats) + 1):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 for prompt in prompts:
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
                     with _lock:
                         job["current_prompt"] = f"[{resolved_suite}/{mode}] [{model}] {prompt['id']}: {prompt['question']}"
                     trace_events: list[dict] = []
                     trace = BenchmarkTrace(model=model, prompt_id=prompt["id"], shared_events=trace_events)
                     with _lock:
                         job["trace"] = trace_events
-                    row = run_single(agent, prompt, model, mode=mode, trace=trace)
+                    row = run_single(agent_for(model, prompt), prompt, model, mode=mode, trace=trace)
                     row["repeat"] = _rep
                     row["suite"] = resolved_suite
                     row["trace"] = list(trace_events)
@@ -313,18 +511,42 @@ def run_benchmark_job(job_id: str, models: list[str], prompt_ids: list[str] | No
                         model_rows = [r for r in results if r["model"] == model]
                         job["summary"][model] = {**_aggregate(model_rows), "rows": model_rows}
                         job["current_prompt"] = ""
+                    # Durability: one row line + one compact checkpoint per row.
+                    _append_row(job_id, row)
+                    _persist_checkpoint(job_id)
+            _release_model(model)
     except Exception as exc:  # noqa: BLE001 — record and still save evidence
         with _lock:
             job["error"] = str(exc)
 
+    # Statistical analysis (CIs, cost, failure taxonomy, Pareto). Computed
+    # outside the lock so live polling keeps responding; additive to the
+    # existing summary so the dashboard contract does not change.
+    stats_block: dict = {}
+    try:
+        stats_block = analyze_results(results, models=job.get("models") or models,
+                                      price_map=BENCHMARK_MODEL_PRICES)
+    except Exception:  # noqa: BLE001 — stats must never lose the evidence file
+        stats_block = {}
+
+    cancelled = bool(cancel_event is not None and cancel_event.is_set())
     with _lock:
+        job["stats"] = stats_block
         try:
             _save_run(job)
         except Exception:
             pass
-        job["status"] = "done" if not job.get("error") else "failed"
+        if cancelled and not job.get("error"):
+            job["status"] = "cancelled"
+        else:
+            job["status"] = "done" if not job.get("error") else "failed"
         job["done"] = done
-        job["progress_pct"] = 100.0
+        if not cancelled:
+            job["progress_pct"] = 100.0
+        job["current_prompt"] = ""
+        job["finished_at"] = datetime.now(timezone.utc).isoformat()
+    _persist_checkpoint(job_id)
+    _cancel_events.pop(job_id, None)
 
 
 def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | None = None,
@@ -335,9 +557,15 @@ def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | Non
 
     mode = mode if mode in VALID_MODES else "baseline"
     suite_prompts, resolved_suite = _resolve_suite_prompts(suite, custom_questions)
-    selected = models or LLM_BENCHMARK_MODELS
+    selected = models or list_model_names()
     job_id = uuid.uuid4().hex[:12]
     with _lock:
+        active = next((j for j in _jobs.values() if j.get("status") in ("queued", "running")), None)
+        if active is not None:
+            raise RuntimeError(
+                f"Benchmark {active['id']} is already running. "
+                "Wait for it to finish or cancel it first."
+            )
         _jobs[job_id] = {
             "id": job_id,
             "status": "queued",
@@ -359,9 +587,40 @@ def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | Non
             "started_at": datetime.now(timezone.utc).isoformat(),
             "metadata": build_run_metadata(),
         }
+        _cancel_events[job_id] = threading.Event()
+    _persist_checkpoint(job_id)
     t = threading.Thread(target=run_benchmark_job, args=(job_id, selected, prompt_ids, max(1, repeats), mode, resolved_suite, custom_questions), daemon=True)
     t.start()
     return _jobs[job_id]
+
+
+def cancel_benchmark(job_id: str) -> dict | None:
+    """Request cancellation; the worker stops after the current row."""
+    with _lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            return None
+        if job.get("status") in ("queued", "running"):
+            job["cancel_requested"] = True
+        event = _cancel_events.get(job_id)
+    if event is not None:
+        event.set()
+    return job
+
+
+def list_jobs(limit: int = 20) -> list[dict]:
+    """Recent jobs (restored ones included), newest first, without row payloads."""
+    with _lock:
+        jobs = sorted(_jobs.values(), key=lambda j: j.get("started_at") or "", reverse=True)[:limit]
+        out = []
+        for j in jobs:
+            item = {k: v for k, v in j.items() if k not in ("results", "trace")}
+            item["summary"] = {
+                m: {k: v for k, v in s.items() if k != "rows"}
+                for m, s in (j.get("summary") or {}).items()
+            }
+            out.append(item)
+        return out
 
 
 def get_job(job_id: str) -> dict | None:
@@ -382,4 +641,7 @@ def latest_saved_result() -> dict | None:
         return None
 
 
-__all__ = ["start_benchmark", "get_job", "latest_saved_result", "run_single", "_aggregate", "_percentile", "_estimate_tokens", "_score_tools"]
+__all__ = ["start_benchmark", "cancel_benchmark", "list_jobs", "get_job", "latest_saved_result", "run_single", "_aggregate", "_percentile", "_estimate_tokens", "_score_tools"]
+
+# Restore recent jobs once at import so a restarted server still shows them.
+_restore_jobs()

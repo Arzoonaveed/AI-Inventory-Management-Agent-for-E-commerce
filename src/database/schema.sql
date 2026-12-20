@@ -41,5 +41,26 @@ CREATE TABLE IF NOT EXISTS reorder_history (
     FOREIGN KEY (product_id) REFERENCES products(product_id) ON DELETE CASCADE
 );
 
+-- LLM settings managed from the Settings page (database wins over .env).
+CREATE TABLE IF NOT EXISTS llm_providers (
+    provider_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT    NOT NULL UNIQUE,
+    base_url    TEXT    NOT NULL,
+    api_key     TEXT    NOT NULL DEFAULT '',
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS llm_models (
+    model_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_id INTEGER NOT NULL,
+    model_name  TEXT    NOT NULL UNIQUE,
+    label       TEXT,
+    is_default  INTEGER NOT NULL DEFAULT 0,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (provider_id) REFERENCES llm_providers(provider_id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_sales_product_date ON sales(product_id, sale_date);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
+CREATE INDEX IF NOT EXISTS idx_llm_models_provider ON llm_models(provider_id);

@@ -1622,3 +1622,68 @@ table.data-table {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- Settings: LLM providers & models ---------- */
+.settings-provider {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: var(--s3) var(--s4);
+  margin: var(--s3) 0;
+  background: var(--surface-muted);
+}
+
+.settings-provider-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+
+.settings-provider-head .code {
+  color: var(--ink-soft);
+  font-size: var(--fs-sm);
+}
+
+.settings-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.settings-model {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 3px 6px 3px 10px;
+  font-size: var(--fs-sm);
+}
+
+.settings-model.default {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.settings-form {
+  margin-top: var(--s4);
+}
+
+.settings-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  align-items: center;
+  margin-top: var(--s2);
+}
+
+.settings-form-row .input {
+  flex: 1 1 180px;
+  min-width: 150px;
+}
+
+.settings-form-row .select {
+  flex: 0 1 190px;
+}

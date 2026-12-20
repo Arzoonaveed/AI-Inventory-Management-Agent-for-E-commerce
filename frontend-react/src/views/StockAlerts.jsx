@@ -1,5 +1,5 @@
 import React from 'react';
-import { money, number, statusOf } from '../api.js';
+import { money, number, statusOf } from '../api';
 import { ViewHead, Panel, DataTable, StatusBadge, FooterNote } from '../components/Primitives.jsx';
 import Icon from '../components/Icon.jsx';
 

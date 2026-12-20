@@ -43,12 +43,12 @@ calls and explains results using real data.
 - **Sales analysis** — fast/slow sellers, revenue by category, trends over time.
 - **Demand forecasting** — moving average / exponential smoothing / linear trend with MAE/MAPE.
 - **Smart reorder recommendations** — reorder point, safety stock, recommended quantities.
-- **Natural-language interaction** — the **Arzo** assistant powered by Ollama Cloud (model configurable via `.env`).
-- **Charts in chat** — Arzo fetches data with a tool, builds bar/line/pie charts with a chart tool, rendered inline in the chat.
+- **Natural-language interaction** — the **Arzo** assistant powered by Ollama Cloud (model configurable via `.env` or the Settings page), with streamed progress over SSE.
+- **What-if analysis** — simulate a hypothetical daily sales rate over a planning period against real stock: expected demand, coverage days, stockout risk, and a reorder recommendation with an explanation. Available in the Reorder page, as `POST /api/what-if`, and as an agent tool (`what_if_simulate`). Read-only: it never changes inventory. — Arzo fetches data with a tool, builds bar/line/pie charts with a chart tool, rendered inline in the chat.
 - **Conversation memory** — follow-ups like "chart that book" work because the last 12 turns are sent with each question.
 - **Web dashboard** — FastAPI backend + HTML/JS (Chart.js) frontend, plus a professional React + Vite frontend in `frontend-react/` (all views, ledger-inspired theme, no gradients, accessible & responsive).
 - **CSV import** — bulk-load products (with stock) and sales history from CSV with row-level validation, preview, duplicate handling, and an automatic database backup (`data/backups/`) before every import.
-- **Model benchmarking** — compare **5 Ollama Cloud models** (`gpt-oss:20b-cloud`, `gemma4:31b-cloud`, `nemotron-3-nano:30b-cloud`, `clef:27b-cloud`, `qwen3.5:35b-cloud`) on **20 frozen prompts × Baseline/Optimized**, reporting task success, tool accuracy, forecast MAE/MAPE, median/p95 latency, steps, and a token proxy — with live row-by-row progress in the **Benchmarking** page and full evidence JSON per run. See `docs/PHASE6.md`.
+- **Model benchmarking** — compare **5 Ollama Cloud models** (`gpt-oss:20b-cloud`, `gemma4:31b-cloud`, `nemotron-3-nano:30b-cloud`, `clef:27b-cloud`, `qwen3.5:35b-cloud`) on **20 frozen prompts × Baseline/Optimized**, reporting task success, tool accuracy, forecast MAE/MAPE, median/p95 latency, steps, and a token proxy — with 95% CIs, a failure taxonomy, a Pareto frontier, paired Wilcoxon/McNemar significance tests, and live row-by-row progress in the **Benchmarking** page. Full evidence JSON per run. See `docs/PHASE6.md`.
 
 ---
 
@@ -67,6 +67,9 @@ calls and explains results using real data.
 ---
 
 ## Quick start
+
+> Full walkthrough (backend, both frontends, database, Settings page, tests,
+> benchmarking): see **[SETUP.md](SETUP.md)**.
 
 ### 1. Clone and enter
 

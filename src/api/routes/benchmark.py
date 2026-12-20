@@ -14,11 +14,13 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
 from src.api.schemas import BenchmarkConfig, BenchmarkPrompt, BenchmarkRunRequest, ClefCheckRequest
+from src.agent.graph import VALID_MODES
 from src.benchmark.clef import run_clef_decision
 from src.benchmark.dataset import BENCHMARK_PROMPTS, BENCHMARK_SUITES, DEFAULT_SUITE
-from src.benchmark.export import build_xlsx
-from src.benchmark.runner import get_job, latest_saved_result, start_benchmark
+from src.benchmark.export import build_markdown, build_xlsx
+from src.benchmark.runner import cancel_benchmark, get_job, latest_saved_result, list_jobs, start_benchmark
 from src.config import BENCHMARK_REPEATS, LLM_BASE_URL, LLM_BENCHMARK_MODELS, LLM_MODEL, LLM_PROVIDER, build_run_metadata
+from src.services.llm_settings_service import list_model_names, resolve_model
 
 router = APIRouter(prefix="/api", tags=["benchmark"])
 
@@ -36,14 +38,14 @@ def benchmark_config() -> BenchmarkConfig:
         for key, item in BENCHMARK_SUITES.items()
     }
     return BenchmarkConfig(
-        models=LLM_BENCHMARK_MODELS,
-        default_model=LLM_MODEL,
+        models=list_model_names(),
+        default_model=resolve_model()["model"],
         provider=LLM_PROVIDER,
         base_url=LLM_BASE_URL,
         prompts=[BenchmarkPrompt(**p) for p in active["prompts"]],
         repeats_default=BENCHMARK_REPEATS,
         metadata=build_run_metadata(),
-        modes=["baseline", "optimized"],
+        modes=list(VALID_MODES),
         default_suite=DEFAULT_SUITE,
         suites=suites,
     )
@@ -54,8 +56,17 @@ def run_benchmark(payload: BenchmarkRunRequest) -> dict:
     selected = [m.strip() for m in (payload.models or LLM_BENCHMARK_MODELS) if m.strip()]
     if not selected:
         raise HTTPException(status_code=400, detail="Select at least one model (check .env LLM_BENCHMARK_MODELS).")
-    job = start_benchmark(models=selected, prompt_ids=payload.prompt_ids, repeats=payload.repeats, mode=payload.mode, suite=payload.suite, custom_questions=payload.custom_questions)
+    try:
+        job = start_benchmark(models=selected, prompt_ids=payload.prompt_ids, repeats=payload.repeats, mode=payload.mode, suite=payload.suite, custom_questions=payload.custom_questions)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"job_id": job["id"], "status": job["status"], "models": selected, "mode": job["mode"], "total": "computed on first poll"}
+
+
+@router.get("/benchmark/jobs")
+def benchmark_jobs() -> dict:
+    """Recent jobs (in-memory + restored from disk after a restart)."""
+    return {"jobs": list_jobs()}
 
 
 @router.get("/benchmark/jobs/{job_id}")
@@ -64,6 +75,15 @@ def benchmark_job(job_id: str) -> dict:
     if not job:
         raise HTTPException(status_code=404, detail="Benchmark job not found (server may have restarted).")
     return job
+
+
+@router.post("/benchmark/jobs/{job_id}/cancel")
+def benchmark_cancel(job_id: str) -> dict:
+    """Request cancellation; the worker stops after the current row."""
+    job = cancel_benchmark(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Benchmark job not found.")
+    return {"job_id": job_id, "status": job.get("status"), "cancel_requested": bool(job.get("cancel_requested"))}
 
 
 @router.get("/benchmark/results/latest")
@@ -100,6 +120,36 @@ def _xlsx_response(job: dict, filename: str) -> Response:
     return Response(
         content=payload,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/benchmark/report/latest")
+def benchmark_report_latest() -> Response:
+    """Download the Markdown report for the most recently saved evidence file."""
+    data = latest_saved_result()
+    if not data:
+        raise HTTPException(status_code=404, detail="No benchmark results saved yet. Run a benchmark first.")
+    return _markdown_response(data, "InventraAI_benchmark_latest.md")
+
+
+@router.get("/benchmark/report/{job_id}")
+def benchmark_report(job_id: str) -> Response:
+    """Download the Markdown report for one live/finished job."""
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found (server may have restarted). Use /benchmark/report/latest.")
+    return _markdown_response(job, f"InventraAI_benchmark_{job_id}.md")
+
+
+def _markdown_response(job: dict, filename: str) -> Response:
+    try:
+        text = build_markdown(job)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Markdown report failed: {exc}") from exc
+    return Response(
+        content=text,
+        media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 

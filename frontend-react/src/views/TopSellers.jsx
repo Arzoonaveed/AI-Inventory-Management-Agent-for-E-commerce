@@ -1,5 +1,5 @@
 import React from 'react';
-import { money, number } from '../api.js';
+import { money, number } from '../api';
 import { ViewHead, Panel, DataTable, FooterNote } from '../components/Primitives.jsx';
 import { BarChart, barDataset, PALETTE } from '../components/Charts.jsx';
 

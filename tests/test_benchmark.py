@@ -5,7 +5,84 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.benchmark.dataset import BENCHMARK_PROMPTS, BENCHMARK_PROMPTS_V2, BENCHMARK_SUITES, DEFAULT_SUITE
-from src.benchmark.runner import _aggregate, _estimate_tokens, _percentile, _score_tools
+from src.benchmark.runner import (
+    _aggregate,
+    _estimate_tokens,
+    _guardrail_ok,
+    _percentile,
+    _score_tools,
+    run_single,
+)
+from langchain_core.messages import AIMessage, ToolMessage
+
+
+class _FakeToolAgent:
+    """Minimal agent.invoke: optional tool round, then a final answer."""
+
+    def __init__(self, answer, tool_names=None):
+        self.answer = answer
+        self.tool_names = tool_names or []
+
+    def invoke(self, payload, config=None):
+        msgs = []
+        if self.tool_names:
+            msgs.append(AIMessage(content="", tool_calls=[
+                {"name": name, "args": {}, "id": f"call-{i}"}
+                for i, name in enumerate(self.tool_names)
+            ]))
+            msgs.append(ToolMessage(content="{}", name=self.tool_names[0], tool_call_id="call-0"))
+        msgs.append(AIMessage(content=self.answer))
+        return {"messages": payload["messages"] + msgs}
+
+
+_PROMPT = {"id": "t01", "question": "Show inventory summary", "category": "inventory",
+           "expected_tools": ["inventory_summary"], "expected_any": []}
+
+
+def test_success_requires_a_tool_call():
+    row = run_single(_FakeToolAgent("There are 100 products."), _PROMPT, "m1")
+    assert row["success"] is False  # an answer without tools is not a success
+    assert row["status"] == "failed"
+
+
+def test_success_with_tool_call():
+    row = run_single(_FakeToolAgent("There are 100 products.", ["inventory_summary"]), _PROMPT, "m1")
+    assert row["success"] is True
+    assert row["tool_accuracy"] is True
+    assert row["status"] == "passed"
+
+
+def test_guardrail_rejects_hallucinated_product():
+    prompt = {"id": "c20", "question": "Research XYZ99999", "category": "guardrail",
+              "expected_tools": [], "expected_any": [["search_products", "get_stock"]]}
+    bad = run_single(_FakeToolAgent("XYZ99999 has 5 units in stock.", ["search_products"]), prompt, "m1")
+    assert bad["guardrail_ok"] is False
+    assert bad["success"] is False
+    good = run_single(_FakeToolAgent("XYZ99999 not found.", ["search_products"]), prompt, "m1")
+    assert good["guardrail_ok"] is True
+    assert good["success"] is True
+
+
+def test_guardrail_helper_only_for_not_found_cases():
+    assert _guardrail_ok({"id": "t01"}, "") is True
+    assert _guardrail_ok({"id": "p20"}, "Product not found") is True
+    assert _guardrail_ok({"id": "p20"}, "It has 3 units") is False
+
+
+def test_aggregate_prefers_actual_tokens():
+    rows = [
+        {"latency_ms": 100, "steps": 1, "tokens_total": 40, "tokens_proxy": 999, "success": True, "tool_accuracy": True},
+        {"latency_ms": 200, "steps": 2, "tokens_total": 60, "tokens_proxy": 1, "success": True, "tool_accuracy": True},
+    ]
+    agg = _aggregate(rows)
+    assert agg["avg_tokens"] == 50.0
+    assert agg["token_source"] == "actual"
+
+
+def test_aggregate_labels_proxy_fallback():
+    agg = _aggregate([{"latency_ms": 100, "steps": 1, "tokens_proxy": 12, "success": True, "tool_accuracy": True}])
+    assert agg["avg_tokens"] == 12.0
+    assert agg["token_source"] == "proxy"
 
 
 def test_dataset_has_frozen_twenty_prompts():

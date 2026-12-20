@@ -8,6 +8,7 @@ Production notes (FYP Roadmap §5):
 """
 from __future__ import annotations
 
+import json
 import os
 import platform
 import sys
@@ -37,6 +38,19 @@ def _get_float(key: str, default: float) -> float:
         return float(os.getenv(key, default))
     except (TypeError, ValueError):
         return default
+
+
+def _get_json_dict(key: str) -> dict:
+    raw = os.getenv(key, "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return {str(k): float(v) for k, v in data.items()}
+    except (TypeError, ValueError):
+        pass
+    return {}
 
 
 # --- LLM provider (OpenAI-compatible) ---
@@ -89,6 +103,14 @@ AGENT_TEMPERATURE = _get_float("AGENT_TEMPERATURE", 0.2)
 # Optimized runs, and full evidence logging (date, model tag, hardware,
 # settings, case ID, output, measured values, errors).
 BENCHMARK_REPEATS = _get_int("BENCHMARK_REPEATS", 3)
+# Fair comparison: temperature 0 for reproducible runs; one warm-up call per
+# model is excluded from the recorded results (model loading is not the task).
+BENCHMARK_TEMPERATURE = _get_float("BENCHMARK_TEMPERATURE", 0.0)
+BENCHMARK_WARMUP = _get_int("BENCHMARK_WARMUP", 1)
+# Optional blended token price per model, USD per 1M tokens, as JSON:
+#   BENCHMARK_MODEL_PRICES={"gpt-oss:20b": 0.15, "gemma4:31b": 0.2}
+# When unset, cost columns stay empty and Pareto uses tokens/latency only.
+BENCHMARK_MODEL_PRICES = _get_json_dict("BENCHMARK_MODEL_PRICES")
 BENCHMARK_OUTPUT_DIR = _get("BENCHMARK_OUTPUT_DIR", "benchmark_results")
 if not os.path.isabs(BENCHMARK_OUTPUT_DIR):
     BENCHMARK_OUTPUT_DIR = str(PROJECT_ROOT / BENCHMARK_OUTPUT_DIR)
@@ -113,6 +135,8 @@ def build_run_metadata() -> dict:
         "temperature": AGENT_TEMPERATURE,
         "database_path": DATABASE_PATH,
         "forecast_horizon_days": FORECAST_HORIZON_DAYS,
+        "model_prices_usd_per_1m": BENCHMARK_MODEL_PRICES,
+        "benchmark_temperature": BENCHMARK_TEMPERATURE,
     }
 
 
