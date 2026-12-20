@@ -40,6 +40,16 @@ def _mask(key: str) -> str:
     return f"{key[:4]}…{key[-4:]}"
 
 
+def is_local_url(base_url: str) -> bool:
+    """True when the endpoint runs on this machine (local Ollama).
+
+    Local endpoints may run keyless and get `ollama stop` after a benchmark
+    model finishes; remote/cloud endpoints never do.
+    """
+    url = (base_url or "").lower()
+    return "localhost" in url or "127.0.0.1" in url or url.startswith("http://0.0.0.0")
+
+
 def _db():
     ensure_schema()
     return get_connection()
@@ -60,6 +70,7 @@ def list_providers() -> list[dict]:
         raw = p.pop("api_key", "") or ""
         p["has_api_key"] = bool(raw)
         p["api_key_masked"] = _mask(raw)
+        p["is_local"] = is_local_url(p.get("base_url", ""))
         p["models"] = [_model_dict(m, p["name"]) for m in models if m["provider_id"] == p["provider_id"]]
     return providers
 
@@ -272,7 +283,7 @@ def _promote_default() -> None:
 
 
 __all__ = [
-    "settings_version", "list_providers", "list_models", "get_env_fallback",
+    "settings_version", "is_local_url", "list_providers", "list_models", "get_env_fallback",
     "resolve_model", "list_model_names", "save_provider", "delete_provider",
     "add_model", "delete_model", "set_default_model",
 ]

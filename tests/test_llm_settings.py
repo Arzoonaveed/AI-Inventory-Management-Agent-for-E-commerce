@@ -77,3 +77,19 @@ def test_env_fallback_when_db_empty(temp_db):
     resolved = settings.resolve_model()
     assert resolved["source"] == "env"
     assert settings.list_model_names()  # falls back to .env benchmark models
+
+
+def test_is_local_url_detection():
+    from src.services.llm_settings_service import is_local_url
+
+    assert is_local_url("http://localhost:11434/v1") is True
+    assert is_local_url("http://127.0.0.1:8000/v1") is True
+    assert is_local_url("https://ollama.com/v1") is False
+
+
+def test_provider_payload_marks_local_vs_cloud(temp_db):
+    settings.save_provider("Local Ollama", "http://localhost:11434/v1", "")
+    settings.save_provider("Cloud", "https://ollama.com/v1", "sk-x-123456789")
+    providers = {p["name"]: p for p in settings.list_providers()}
+    assert providers["Local Ollama"]["is_local"] is True
+    assert providers["Cloud"]["is_local"] is False

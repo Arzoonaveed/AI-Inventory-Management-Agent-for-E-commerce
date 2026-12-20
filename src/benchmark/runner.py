@@ -49,7 +49,7 @@ from src.config import (
     LLM_BENCHMARK_MODELS,
     build_run_metadata,
 )
-from src.services.llm_settings_service import list_model_names, resolve_model
+from src.services.llm_settings_service import is_local_url, list_model_names, resolve_model
 
 # Typing helper
 from typing import Any, Optional
@@ -113,7 +113,7 @@ def _release_model(model: str) -> None:
     candidates. No-op for cloud endpoints or when the Ollama CLI is absent."""
     try:
         base_url = resolve_model(model).get("base_url") or ""
-        if not any(host in base_url for host in ("localhost", "127.0.0.1")):
+        if not is_local_url(base_url):
             return
         subprocess.run(["ollama", "stop", model], capture_output=True, timeout=15, check=False)
     except Exception:

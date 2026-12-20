@@ -149,6 +149,7 @@ export default function Settings({ data, mode, onReload }) {
                 <div className="settings-provider-head">
                   <strong>{p.name}</strong>
                   <span className="code">{p.base_url}</span>
+                  <span className={`badge ${p.is_local ? 'info' : 'ok'}`}>{p.is_local ? 'local' : 'cloud'}</span>
                   <span className={`badge ${p.has_api_key ? 'ok' : 'low'}`}>
                     {p.has_api_key ? `key ${p.api_key_masked}` : 'no key'}
                   </span>
@@ -208,6 +209,10 @@ export default function Settings({ data, mode, onReload }) {
                   <Icon name="plus" /> Add provider
                 </button>
               </div>
+              <p className="subtle" style={{ marginTop: 6 }}>
+                Use <span className="code">http://localhost:11434/v1</span> for local Ollama: the API key is optional
+                and each model is released with <span className="code">ollama stop</span> after benchmarking.
+              </p>
             </form>
 
             <form className="settings-form" onSubmit={submitModel}>

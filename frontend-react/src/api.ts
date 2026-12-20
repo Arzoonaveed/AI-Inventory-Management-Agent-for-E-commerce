@@ -145,6 +145,7 @@ export type LlmProvider = {
   base_url: string;
   api_key_masked: string;
   has_api_key: boolean;
+  is_local: boolean;
   created_at: string;
   models: LlmModel[];
 };
