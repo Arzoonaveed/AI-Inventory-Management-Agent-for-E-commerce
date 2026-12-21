@@ -106,7 +106,7 @@ def create_inventory_agent(model_name: str | None = None, mode: str = "baseline"
     return create_react_agent(
         model=get_chat_model(model_name, temperature=temperature),
         tools=tools,
-        prompt=prompt,
+        state_modifier=prompt,
     )
 
 

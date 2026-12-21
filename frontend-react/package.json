@@ -27,5 +27,8 @@
     "@vitejs/plugin-react": "^4.7.0",
     "typescript": "^7.1.2",
     "vite": "^6.3.5"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@4.71.1"
   }
 }

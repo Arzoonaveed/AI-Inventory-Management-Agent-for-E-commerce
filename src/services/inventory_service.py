@@ -160,6 +160,117 @@ def adjust_stock(product_id: int, delta: int, reason: str = "adjustment") -> dic
     return update_stock(product_id, new_qty, reason=reason)
 
 
+def _clean_product_fields(
+    sku: str,
+    name: str,
+    category: str,
+    price: Any,
+    cost: Any,
+    min_stock_threshold: Any,
+    supplier: Any,
+    current_stock: Any,
+) -> dict:
+    sku = (sku or "").strip()
+    name = (name or "").strip()
+    category = (category or "").strip()
+    if not sku or not name or not category:
+        raise ValueError("sku, name and category are required.")
+    try:
+        price_f = float(price)
+        cost_f = float(cost or 0)
+        min_i = int(min_stock_threshold)
+        stock_i = int(current_stock)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("price, cost, min_stock_threshold and current_stock must be numbers.") from exc
+    if price_f < 0 or cost_f < 0:
+        raise ValueError("price and cost cannot be negative.")
+    if min_i < 0 or stock_i < 0:
+        raise ValueError("min_stock_threshold and current_stock cannot be negative.")
+    return {
+        "sku": sku,
+        "name": name,
+        "category": category,
+        "price": price_f,
+        "cost": cost_f,
+        "min_stock_threshold": min_i,
+        "supplier": (supplier or "").strip(),
+        "current_stock": stock_i,
+    }
+
+
+def create_product(sku: str, name: str, category: str, price: Any, cost: Any = 0,
+                   min_stock_threshold: Any = 20, supplier: str = "",
+                   current_stock: Any = 0) -> dict:
+    """Create one product + inventory row in a single transaction."""
+    fields = _clean_product_fields(sku, name, category, price, cost,
+                                   min_stock_threshold, supplier, current_stock)
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN")
+        cur = conn.execute(
+            """INSERT INTO products (sku, name, category, price, cost, min_stock_threshold, supplier)
+               VALUES (?, ?, ?, ?, ?, ?, ?);""",
+            (fields["sku"], fields["name"], fields["category"], fields["price"],
+             fields["cost"], fields["min_stock_threshold"], fields["supplier"]),
+        )
+        product_id = int(cur.lastrowid)
+        conn.execute(
+            "INSERT INTO inventory (product_id, current_stock) VALUES (?, ?);",
+            (product_id, fields["current_stock"]),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise ValueError(f"SKU '{fields['sku']}' already exists.") from exc
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return get_product(product_id=product_id) or {}
+
+
+def update_product(product_id: int, sku: str, name: str, category: str, price: Any,
+                   cost: Any = 0, min_stock_threshold: Any = 20, supplier: str = "",
+                   current_stock: Any = 0) -> dict:
+    """Update product fields and inventory quantity in one transaction."""
+    existing = get_product(product_id=product_id)
+    if not existing:
+        raise ValueError(f"Product {product_id} not found.")
+    fields = _clean_product_fields(sku, name, category, price, cost,
+                                   min_stock_threshold, supplier, current_stock)
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN")
+        conn.execute(
+            """UPDATE products
+               SET sku = ?, name = ?, category = ?, price = ?, cost = ?,
+                   min_stock_threshold = ?, supplier = ?
+               WHERE product_id = ?;""",
+            (fields["sku"], fields["name"], fields["category"], fields["price"],
+             fields["cost"], fields["min_stock_threshold"], fields["supplier"], product_id),
+        )
+        cur = conn.execute(
+            "UPDATE inventory SET current_stock = ?, last_updated = ? WHERE product_id = ?;",
+            (fields["current_stock"], datetime.now().isoformat(), product_id),
+        )
+        if cur.rowcount == 0:
+            conn.execute(
+                "INSERT INTO inventory (product_id, current_stock) VALUES (?, ?);",
+                (product_id, fields["current_stock"]),
+            )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise ValueError(f"SKU '{fields['sku']}' already exists.") from exc
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return get_product(product_id=product_id) or {}
+
+
 def inventory_summary() -> dict:
     conn = get_connection()
     try:

@@ -16,42 +16,68 @@ import { Line, Bar, Doughnut, Scatter } from 'react-chartjs-2';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Filler, Tooltip, Legend, Title);
 
-/** Muted, professional palette — solid fills only, never gradients. */
+/** Coordinated analytics palette — colour carries meaning, never decoration. */
 export const PALETTE = {
-  accent: '#866a43',
-  accentFill: 'rgba(134, 106, 67, 0.12)',
-  ink: '#5d5850',
-  ok: '#3d6b47',
-  warn: '#9a6f13',
-  danger: '#a83a2e',
-  info: '#3f6076',
-  grid: 'rgba(226, 221, 210, 0.75)',
+  accent: '#1f6f68',
+  accentFill: 'rgba(31, 111, 104, 0.13)',
+  ink: '#52666d',
+  ok: '#2e7853',
+  warn: '#a5711d',
+  danger: '#ab4a3c',
+  info: '#3b6d8d',
+  grid: 'rgba(223, 231, 229, 0.85)',
+  series: ['#1f6f68', '#3b6d8d', '#a5711d', '#7d6b8a', '#2e7853', '#ab4a3c', '#5f7f8a', '#8c7a5b'],
 };
 
 const TEXT = {
   color: PALETTE.ink,
-  font: { family: "'Segoe UI', system-ui, sans-serif", size: 10 },
+  font: { family: "'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif", size: 10 },
 };
 
 const baseOptions = {
   responsive: true,
   maintainAspectRatio: false,
-  animation: { duration: 300 },
+  animation: { duration: 260 },
   interaction: { mode: 'index', intersect: false },
   plugins: {
-    legend: { labels: { ...TEXT, boxWidth: 12, padding: 14, usePointStyle: false } },
+    legend: {
+      labels: {
+        ...TEXT,
+        boxWidth: 8,
+        boxHeight: 8,
+        padding: 16,
+        usePointStyle: true,
+        pointStyle: 'rectRounded',
+      },
+    },
     tooltip: {
-      backgroundColor: '#26231f',
-      titleFont: { size: 11 },
-      bodyFont: { size: 11 },
-      padding: 9,
-      cornerRadius: 2,
+      backgroundColor: '#15262d',
+      titleFont: { family: TEXT.font.family, size: 11, weight: '600' },
+      bodyFont: { family: TEXT.font.family, size: 11 },
+      titleColor: '#ffffff',
+      bodyColor: '#dbe7e7',
+      padding: 10,
+      cornerRadius: 8,
+      caretSize: 5,
       displayColors: true,
+      boxWidth: 8,
+      boxHeight: 8,
+      boxPadding: 4,
+      usePointStyle: true,
     },
   },
   scales: {
-    x: { ticks: TEXT, grid: { color: PALETTE.grid }, border: { color: PALETTE.grid } },
-    y: { beginAtZero: true, ticks: TEXT, grid: { color: PALETTE.grid }, border: { color: PALETTE.grid } },
+    x: {
+      ticks: { ...TEXT, maxRotation: 0, autoSkipPadding: 12 },
+      grid: { color: PALETTE.grid, drawTicks: false },
+      border: { display: false },
+    },
+    y: {
+      beginAtZero: true,
+      ticks: { ...TEXT, padding: 6 },
+      grid: { color: PALETTE.grid, drawTicks: false },
+      border: { display: false },
+    },
   },
 };
 
@@ -82,8 +108,8 @@ export function BarChart({ labels, datasets, height = 'chart-md', options, horiz
     opts = merge({
       indexAxis: 'y',
       scales: {
-        x: { beginAtZero: true, ticks: TEXT, grid: { color: PALETTE.grid } },
-        y: { ticks: TEXT, grid: { display: false } },
+        x: { beginAtZero: true, ticks: TEXT, grid: { color: PALETTE.grid }, border: { display: false } },
+        y: { ticks: { ...TEXT, autoSkip: false }, grid: { display: false }, border: { display: false } },
       },
       plugins: { legend: { display: datasets.length < 2 } },
     });
@@ -91,8 +117,8 @@ export function BarChart({ labels, datasets, height = 'chart-md', options, horiz
     opts = merge(options);
     if (stacked) {
       opts.scales = {
-        x: { stacked: true, ticks: TEXT, grid: { color: PALETTE.grid } },
-        y: { stacked: true, beginAtZero: true, ticks: TEXT, grid: { color: PALETTE.grid } },
+        x: { stacked: true, ticks: TEXT, grid: { display: false }, border: { display: false } },
+        y: { stacked: true, beginAtZero: true, ticks: TEXT, grid: { color: PALETTE.grid }, border: { display: false } },
       };
     }
   }
@@ -114,17 +140,17 @@ export function ScatterPlot({ datasets, xLabel, yLabel, height = 'chart-md', too
         callbacks: tooltipLabel ? { label: tooltipLabel } : undefined,
       },
     },
-    scales: {
-      x: {
-        title: xLabel ? { display: true, text: xLabel, ...TEXT } : undefined,
-        ticks: TEXT, grid: { color: PALETTE.grid }, border: { color: PALETTE.grid },
+      scales: {
+        x: {
+          title: xLabel ? { display: true, text: xLabel, ...TEXT } : undefined,
+          ticks: TEXT, grid: { color: PALETTE.grid }, border: { display: false },
+        },
+        y: {
+          beginAtZero: true,
+          title: yLabel ? { display: true, text: yLabel, ...TEXT } : undefined,
+          ticks: TEXT, grid: { color: PALETTE.grid }, border: { display: false },
+        },
       },
-      y: {
-        beginAtZero: true,
-        title: yLabel ? { display: true, text: yLabel, ...TEXT } : undefined,
-        ticks: TEXT, grid: { color: PALETTE.grid }, border: { color: PALETTE.grid },
-      },
-    },
   });
   return (
     <div className={`chart-box ${height}`}>
@@ -136,9 +162,12 @@ export function ScatterPlot({ datasets, xLabel, yLabel, height = 'chart-md', too
 export function DoughnutChart({ labels, values, height = 'chart-md', colors, title }) {
   const opts = merge({
     scales: {},
-    cutout: '58%',
+    cutout: '64%',
     plugins: {
-      legend: { position: 'right', labels: { ...TEXT, boxWidth: 12, padding: 12 } },
+      legend: {
+        position: 'right',
+        labels: { ...TEXT, boxWidth: 8, boxHeight: 8, padding: 13, usePointStyle: true, pointStyle: 'rectRounded' },
+      },
       title: title ? { display: true, text: title, ...TEXT, font: { size: 12, weight: '600' } } : undefined,
     },
   });
@@ -150,10 +179,10 @@ export function DoughnutChart({ labels, values, height = 'chart-md', colors, tit
           datasets: [
             {
               data: values,
-              backgroundColor: colors || ['#866a43', '#3f6076', '#3d6b47', '#9a6f13', '#a83a2e', '#9b8b70', '#6e7a86', '#8a6b6b'],
+              backgroundColor: colors || PALETTE.series,
               borderColor: '#ffffff',
-              borderWidth: 1,
-              hoverOffset: 3,
+              borderWidth: 2,
+              hoverOffset: 4,
             },
           ],
         }}
@@ -168,11 +197,12 @@ export function lineDataset(label, values, color = PALETTE.accent, fill = true) 
     label,
     data: values,
     borderColor: color,
-    backgroundColor: fill ? PALETTE.accentFill : 'transparent',
+    backgroundColor: fill ? `${color}1f` : 'transparent',
     borderWidth: 2,
     pointRadius: 0,
-    pointHoverRadius: 3,
-    tension: 0.25,
+    pointBackgroundColor: color,
+    pointHoverRadius: 4,
+    tension: 0.3,
     fill,
   };
 }
@@ -183,9 +213,9 @@ export function barDataset(label, values, color = PALETTE.accent) {
     data: values,
     backgroundColor: color,
     borderColor: color,
-    borderWidth: 1,
-    borderRadius: 1,
-    maxBarThickness: 42,
+    borderWidth: 0,
+    borderRadius: 4,
+    maxBarThickness: 30,
   };
 }
 

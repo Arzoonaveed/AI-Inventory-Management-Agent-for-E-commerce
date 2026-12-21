@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from src.api import observability
-from src.api.routes import benchmark, chat, dashboard, settings
+from src.api.routes import benchmark, chat, dashboard, models, settings
 from src.config import API_HOST, API_PORT, LLM_BASE_URL, LLM_MODEL, PROJECT_ROOT
 
 observability.install_logging()
@@ -48,6 +48,7 @@ app.include_router(dashboard.router)
 app.include_router(chat.router)
 app.include_router(benchmark.router)
 app.include_router(settings.router)
+app.include_router(models.router)
 
 
 @app.get("/health")

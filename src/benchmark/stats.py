@@ -259,7 +259,8 @@ def analyze_results(results: list[dict], models: Optional[list[str]] = None,
         tokens = actual or [float(r.get("tokens_proxy") or 0.0) for r in mrows]
         token_source = "actual" if actual else ("proxy" if tokens else "none")
         successes = sum(1 for r in mrows if r.get("success"))
-        accurate = sum(1 for r in mrows if r.get("tool_accuracy"))
+        scored_tool = [r for r in mrows if r.get("tool_accuracy") is not None]
+        accurate = sum(1 for r in scored_tool if r.get("tool_accuracy"))
         failures = Counter(classify_failure(r) for r in mrows)
         total_tokens = sum(tokens)
         avg_tokens = total_tokens / n if n else 0.0
@@ -269,7 +270,7 @@ def analyze_results(results: list[dict], models: Optional[list[str]] = None,
         per_model[model] = {
             "total": n,
             "success_rate_pct": wilson_interval(successes, n),
-            "tool_accuracy_pct": wilson_interval(accurate, n),
+            "tool_accuracy_pct": wilson_interval(accurate, len(scored_tool)),
             "latency_median_ms": bootstrap_ci(latencies, "median"),
             "latency_mean_ms": bootstrap_ci(latencies, "mean"),
             "p95_latency_ms": round(p95, 1),

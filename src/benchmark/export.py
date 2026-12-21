@@ -30,14 +30,14 @@ from openpyxl.utils import get_column_letter, column_index_from_string
 
 from src.benchmark.stats import FAILURE_KINDS, analyze_results
 
-_HDR_FILL = PatternFill("solid", fgColor="8B6F47")
+_HDR_FILL = PatternFill("solid", fgColor="142630")
 _HDR_FONT = Font(color="FFFFFF", bold=True, size=11, name="Segoe UI")
-_SUBHDR_FILL = PatternFill("solid", fgColor="F5F1E8")
-_ZEBRA = PatternFill("solid", fgColor="FAF7F2")
-_OK_FILL = PatternFill("solid", fgColor="E9F3EA")
-_WARN_FILL = PatternFill("solid", fgColor="FDF6E3")
-_BAD_FILL = PatternFill("solid", fgColor="FCE9E7")
-_THIN = Side(style="thin", color="E3DDD1")
+_SUBHDR_FILL = PatternFill("solid", fgColor="EAF1F0")
+_ZEBRA = PatternFill("solid", fgColor="F4F8F7")
+_OK_FILL = PatternFill("solid", fgColor="E7F2EB")
+_WARN_FILL = PatternFill("solid", fgColor="FBF2DE")
+_BAD_FILL = PatternFill("solid", fgColor="F8E9E5")
+_THIN = Side(style="thin", color="DFE7E5")
 _BOX = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
 
 
@@ -69,7 +69,7 @@ def _fmt_title(ws, cell: str, text: str, size: int = 14) -> None:
 
 
 def _write_summary(wb: Workbook, mode: str, metadata: dict, models: list[str], summary: dict[str, dict]) -> None:
-    ws = wb.create_sheet("Summary")
+    ws = wb.create_sheet("Executive Summary")
     ws.sheet_view.showGridLines = False
     ws.freeze_panes = "A5"
 
@@ -78,22 +78,22 @@ def _write_summary(wb: Workbook, mode: str, metadata: dict, models: list[str], s
     ws["A2"].font = Font(size=10, italic=True, color="6B6B6B", name="Segoe UI")
 
     headers = ["Model", "Total runs", "Success %", "Tool accuracy %", "Median latency (ms)", "p95 latency (ms)",
-               "Avg steps", "Avg tokens*", "Forecast MAE", "Forecast MAPE"]
+               "Avg steps", "Avg tokens*", "Total time (s)"]
     _apply_header(ws, 4, headers)
     rows: list[list[Any]] = []
     for model in models:
         s = summary.get(model, {}) or {}
+        total = int(s.get("total", 0) or 0)
         rows.append([
             model,
-            s.get("total", 0),
-            s.get("success_rate", 0.0),
-            s.get("tool_accuracy", 0.0),
-            s.get("median_latency_ms", s.get("avg_latency_ms", 0.0)),
-            s.get("p95_latency_ms", 0.0),
-            s.get("avg_steps", 0.0),
-            s.get("avg_tokens", 0.0),
-            s.get("forecast_mae"),
-            s.get("forecast_mape"),
+            total,
+            s.get("success_rate") if total else None,
+            s.get("tool_accuracy") if total else None,
+            (s.get("median_latency_ms", s.get("avg_latency_ms")) if total else None),
+            s.get("p95_latency_ms") if total else None,
+            s.get("avg_steps") if total else None,
+            s.get("avg_tokens") if total else None,
+            round(float(s.get("avg_latency_ms", 0.0)) * total / 1000.0, 3) if total else None,
         ])
     for i, row in enumerate(rows, start=5):
         for j, val in enumerate(row, start=1):
@@ -106,20 +106,19 @@ def _write_summary(wb: Workbook, mode: str, metadata: dict, models: list[str], s
                 if j in (3, 4):
                     c.number_format = '0.0"%"'
                 elif j == 9:
-                    c.number_format = "0.000"
-                elif j == 10:
-                    c.number_format = '0.000"%"'
+                    c.number_format = '0.000" s"'
     end = 4 + len(rows)
 
     # Conditional highlight by tool accuracy (green >= 90, amber >= 60, red otherwise)
     for i in range(5, end + 1):
-        acc = ws.cell(row=i, column=4).value or 0
-        fill = _OK_FILL if acc >= 90 else (_WARN_FILL if acc >= 60 else _BAD_FILL)
-        ws.cell(row=i, column=4).fill = fill
-    _zebra(ws, 5, end, list(range(1, 11)))
+        acc = ws.cell(row=i, column=4).value
+        if isinstance(acc, (int, float)):
+            fill = _OK_FILL if acc >= 90 else (_WARN_FILL if acc >= 60 else _BAD_FILL)
+            ws.cell(row=i, column=4).fill = fill
+    _zebra(ws, 5, end, list(range(1, 10)))
 
-    _auto_width(ws, {1: 26, 2: 14, 3: 13, 4: 18, 5: 24, 6: 22, 7: 12, 8: 14, 9: 16, 10: 17})
-    ws.auto_filter.ref = f"A4:J{end}"
+    _auto_width(ws, {1: 26, 2: 14, 3: 13, 4: 18, 5: 24, 6: 22, 7: 12, 8: 14, 9: 16})
+    ws.auto_filter.ref = f"A4:I{end}"
 
     # ---- Embedded charts (only when there is data to plot) ----
     if not rows:
@@ -165,6 +164,8 @@ def _write_summary(wb: Workbook, mode: str, metadata: dict, models: list[str], s
 
     ws[f"A{chart_row + 18}"] = "* tokens = chars ÷ 4 proxy (provider usage counts are not always returned). Formatted for viva printout."
     ws[f"A{chart_row + 18}"].font = Font(size=9, italic=True, color="6B6B6B")
+    ws[f"A{chart_row + 19}"] = "Blank metric = no scored rows (missing), never plotted as zero. A displayed 0 is a real measured zero."
+    ws[f"A{chart_row + 19}"].font = Font(size=9, italic=True, color="6B6B6B")
 
 
 def _price_map(job: dict) -> dict:
@@ -189,7 +190,7 @@ def _ci_text(ci: dict, unit: str = "") -> str:
 
 def _wilson_text(w: dict) -> str:
     if not w or not w.get("n"):
-        return "0.0% (0.0–0.0)"
+        return "n/a (no scored rows)"
     return f"{w['p']:.1f}% ({w['low']:.1f}–{w['high']:.1f})"
 
 
@@ -198,7 +199,7 @@ def _write_statistics(wb: Workbook, job: dict) -> None:
     stats = _stats_for(job)
     models = job.get("models") or list(stats.get("models", {}).keys())
     pareto = stats.get("pareto") or {}
-    ws = wb.create_sheet("Statistics")
+    ws = wb.create_sheet("Model Comparison")
     ws.sheet_view.showGridLines = False
 
     _fmt_title(ws, "A1", "Benchmark — Statistics (95% CIs, cost, Pareto)")
@@ -222,8 +223,8 @@ def _write_statistics(wb: Workbook, job: dict) -> None:
             _wilson_text(s.get("tool_accuracy_pct") or {}),
             _ci_text(s.get("latency_median_ms") or {}, "ms"),
             _ci_text(s.get("latency_mean_ms") or {}, "ms"),
-            s.get("p95_latency_ms", 0.0),
-            s.get("avg_tokens", 0.0),
+            s.get("p95_latency_ms") if s.get("total") else None,
+            s.get("avg_tokens") if s.get("total") else None,
             cost if cost is not None else "n/a",
             cps if cps is not None else "n/a",
             "YES" if model in pareto.get("accuracy_vs_tokens", []) else "",
@@ -274,8 +275,11 @@ def _write_statistics(wb: Workbook, job: dict) -> None:
     _apply_header(ws, nhdr, ["Model", "Avg tokens", "Tool accuracy %", "p95 ms"])
     for i, model in enumerate(models, start=nhdr + 1):
         s = stats.get("models", {}).get(model) or {}
-        vals = [model, s.get("avg_tokens", 0.0),
-                (s.get("tool_accuracy_pct") or {}).get("p", 0.0), s.get("p95_latency_ms", 0.0)]
+        has_rows = bool(s.get("total"))
+        vals = [model,
+                s.get("avg_tokens") if has_rows else None,
+                (s.get("tool_accuracy_pct") or {}).get("p") if has_rows else None,
+                s.get("p95_latency_ms") if has_rows else None]
         for j, v in enumerate(vals, start=1):
             ws.cell(row=i, column=j, value=v).border = _BOX
     n_last = nhdr + len(models)
@@ -319,7 +323,7 @@ def _write_statistics(wb: Workbook, job: dict) -> None:
 
 
 def _write_results(wb: Workbook, rows: list[dict]) -> None:
-    ws = wb.create_sheet("Results")
+    ws = wb.create_sheet("Raw Run Results")
     ws.sheet_view.showGridLines = False
     ws.freeze_panes = "A5"
     _fmt_title(ws, "A1", "Benchmark — Every Row (evidence)")
@@ -327,16 +331,18 @@ def _write_results(wb: Workbook, rows: list[dict]) -> None:
     ws["A2"].font = Font(size=10, italic=True, color="6B6B6B")
 
     headers = ["#", "Model", "Mode", "Case", "Question", "Category", "Status", "Success",
-               "Tool accuracy", "Tools called", "Steps", "Latency (ms)", "Tokens*", "Repeat", "Answer preview"]
+               "Tool accuracy", "Tools called", "Steps", "Latency (ms)", "Execution time (s)", "Tokens*", "Repeat", "Answer preview"]
     _apply_header(ws, 4, headers)
     for i, r in enumerate(rows, start=5):
         vals = [
             i - 4, r.get("model"), r.get("mode", "baseline"), r.get("id"), r.get("question"),
-            r.get("category"), r.get("status"), "Yes" if r.get("success") else "No",
-            "Yes" if r.get("tool_accuracy") else "No",
-            ", ".join(r.get("tools_called", []) or []),
-            r.get("steps", 0), r.get("latency_ms", 0.0), r.get("tokens_proxy", 0), r.get("repeat", 1),
-            (r.get("answer_preview") or r.get("error") or "")[:300],
+             r.get("category"), r.get("status"), "Yes" if r.get("success") else "No",
+             "Yes" if r.get("tool_accuracy") else "No",
+             ", ".join(r.get("tools_called", []) or []),
+             r.get("steps", 0), r.get("latency_ms", 0.0),
+             round(float(r.get("latency_ms", 0.0)) / 1000.0, 3),
+             r.get("tokens_proxy", 0), r.get("repeat", 1),
+             (r.get("answer_preview") or r.get("error") or "")[:300],
         ]
         for j, v in enumerate(vals, start=1):
             c = ws.cell(row=i, column=j, value=v)
@@ -345,12 +351,14 @@ def _write_results(wb: Workbook, rows: list[dict]) -> None:
                 c.font = Font(bold=True, name="Consolas")
             elif j == 4:
                 c.font = Font(bold=True)
-            if j in (10, 13):
+            if j in (10, 16):
                 c.alignment = Alignment(wrap_text=True, vertical="center")
             else:
-                c.alignment = Alignment(vertical="center", wrap_text=(j >= 14))
+                c.alignment = Alignment(vertical="center", wrap_text=(j >= 15))
             if j == 12:
                 c.number_format = "#,##0.0"
+            if j == 13:
+                c.number_format = '0.000" s"'
             if j == 11:
                 c.alignment = Alignment(horizontal="center", vertical="center")
             if j == 7:
@@ -359,13 +367,13 @@ def _write_results(wb: Workbook, rows: list[dict]) -> None:
                 c.fill = _OK_FILL if status == "passed" else (_WARN_FILL if status == "success" else _BAD_FILL)
         ws.row_dimensions[i].height = 30
     end = 4 + len(rows)
-    _auto_width(ws, {1: 5, 2: 22, 3: 10, 4: 8, 5: 42, 6: 12, 7: 11, 8: 9, 9: 14, 10: 38, 11: 8, 12: 12, 13: 10, 14: 8, 15: 90})
-    ws.auto_filter.ref = f"A4:O{end}"
-    _zebra(ws, 5, end, list(range(1, 16)))
+    _auto_width(ws, {1: 5, 2: 22, 3: 10, 4: 8, 5: 42, 6: 12, 7: 11, 8: 9, 9: 14, 10: 38, 11: 8, 12: 12, 13: 14, 14: 10, 15: 8, 16: 90})
+    ws.auto_filter.ref = f"A4:P{end}"
+    _zebra(ws, 5, end, list(range(1, 17)))
 
 
 def _write_by_case(wb: Workbook, rows: list[dict], models: list[str]) -> None:
-    ws = wb.create_sheet("By Case")
+    ws = wb.create_sheet("Per Task Analysis")
     ws.sheet_view.showGridLines = False
     ws.freeze_panes = "B5"
     _fmt_title(ws, "A1", "Benchmark — Per Case × Per Model")
@@ -412,7 +420,7 @@ def _write_by_case(wb: Workbook, rows: list[dict], models: list[str]) -> None:
 
 
 def _write_metadata(wb: Workbook, mode: str, metadata: dict, models: list[str], started: str, finished: str, file_name: str | None) -> None:
-    ws = wb.create_sheet("Metadata")
+    ws = wb.create_sheet("Runtime Metadata")
     ws.sheet_view.showGridLines = False
     _fmt_title(ws, "A1", "Benchmark — Provenance & Settings")
     ws["A2"] = "Recorded automatically per run (see docs/PHASE6.md §5). Share this sheet with your report."
@@ -448,6 +456,422 @@ def _write_metadata(wb: Workbook, mode: str, metadata: dict, models: list[str], 
     _auto_width(ws, {1: 26, 2: 90})
 
 
+def _p95(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    k = (len(ordered) - 1) * 0.95
+    lo, hi = math.floor(k), math.ceil(k)
+    if lo == hi:
+        return float(ordered[int(k)])
+    return float(ordered[lo] * (hi - k) + ordered[hi] * (k - lo))
+
+
+def _row_tokens(row: dict) -> tuple[float, str]:
+    if row.get("tokens_total") is not None:
+        return float(row["tokens_total"]), "actual"
+    if row.get("tokens_proxy") is not None:
+        return float(row["tokens_proxy"]), "proxy"
+    return 0.0, "missing"
+
+
+def _mode_metrics(job: dict) -> list[dict]:
+    rows = job.get("results") or []
+    models = job.get("models") or sorted({r.get("model") for r in rows if r.get("model")})
+    modes = sorted({str(r.get("mode") or job.get("mode") or "baseline") for r in rows}) or [job.get("mode", "baseline")]
+    price_map = _price_map(job)
+    out = []
+    for mode_name in modes:
+        mode_rows = [r for r in rows if str(r.get("mode") or job.get("mode") or "baseline") == mode_name]
+        for model in models:
+            mrows = [r for r in mode_rows if r.get("model") == model]
+            if not mrows:
+                continue
+            latencies = [float(r.get("latency_ms") or 0.0) for r in mrows]
+            token_pairs = [_row_tokens(r) for r in mrows]
+            tokens = [t for t, source in token_pairs if source != "missing"]
+            token_source = "actual" if any(s == "actual" for _, s in token_pairs) else ("proxy" if tokens else "missing")
+            scored = [r for r in mrows if r.get("tool_accuracy") is not None]
+            price = price_map.get(model)
+            total_tokens = sum(tokens)
+            out.append({
+                "mode": mode_name,
+                "model": model,
+                "runs": len(mrows),
+                "success_pct": round(sum(1 for r in mrows if r.get("success")) / len(mrows) * 100, 1),
+                "tool_accuracy_pct": round(sum(1 for r in scored if r.get("tool_accuracy")) / len(scored) * 100, 1) if scored else None,
+                "avg_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else None,
+                "p95_latency_ms": round(_p95(latencies), 1) if latencies else None,
+                "avg_tokens": round(total_tokens / len(mrows), 1) if mrows else None,
+                "token_source": token_source,
+                "cost_usd": round(total_tokens / 1_000_000 * price, 6) if (price and tokens) else None,
+            })
+    return out
+
+
+def _write_strategy_comparison(wb: Workbook, job: dict) -> None:
+    ws = wb.create_sheet("Strategy Comparison")
+    ws.sheet_view.showGridLines = False
+    _fmt_title(ws, "A1", "Strategy Comparison")
+    ws["A2"] = "Baseline vs Optimized vs Routed - same frozen cases, tools, and success rules."
+    ws["A2"].font = Font(size=9, italic=True, color="6B6B6B")
+    rows = _mode_metrics(job)
+    headers = ["Strategy", "Model", "Runs", "Success %", "Tool accuracy %", "Avg latency ms", "p95 ms", "Avg tokens", "Token source", "Cost USD"]
+    _apply_header(ws, 4, headers)
+    for i, r in enumerate(rows, start=5):
+        vals = [r["mode"], r["model"], r["runs"], r["success_pct"], r["tool_accuracy_pct"],
+                r["avg_latency_ms"], r["p95_latency_ms"], r["avg_tokens"], r["token_source"], r["cost_usd"]]
+        for j, value in enumerate(vals, start=1):
+            c = ws.cell(row=i, column=j, value=value)
+            c.border = _BOX
+            if j >= 3:
+                c.alignment = Alignment(horizontal="center")
+    end = 4 + len(rows)
+    _zebra(ws, 5, end, list(range(1, len(headers) + 1)))
+    _auto_width(ws, {1: 13, 2: 24, 3: 8, 4: 11, 5: 16, 6: 14, 7: 10, 8: 11, 9: 12, 10: 11})
+
+    modes = sorted({r["mode"] for r in rows})
+    models = sorted({r["model"] for r in rows})
+    start = end + 3
+    _fmt_title(ws, f"A{start}", "Success % pivot", size=12)
+    pivot_hdr = start + 1
+    _apply_header(ws, pivot_hdr, ["Model", *modes])
+    for i, model in enumerate(models, start=pivot_hdr + 1):
+        ws.cell(row=i, column=1, value=model).border = _BOX
+        ws.cell(row=i, column=1).font = Font(bold=True, name="Consolas")
+        for j, mode_name in enumerate(modes, start=2):
+            found = next((r for r in rows if r["model"] == model and r["mode"] == mode_name), None)
+            c = ws.cell(row=i, column=j, value=found["success_pct"] if found else None)
+            c.border = _BOX
+            c.alignment = Alignment(horizontal="center")
+    pivot_end = pivot_hdr + len(models)
+
+    if models:
+        chart = BarChart()
+        chart.type = "col"
+        chart.title = "Success rate by strategy and model (%)"
+        chart.y_axis.title = "%"
+        chart.x_axis.title = "Model"
+        chart.y_axis.scaling.min = 0
+        chart.y_axis.scaling.max = 100
+        chart.height, chart.width = 8, 17
+        chart.add_data(Reference(ws, min_col=2, max_col=1 + len(modes), min_row=pivot_hdr, max_row=pivot_end), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=pivot_hdr + 1, max_row=pivot_end))
+        ws.add_chart(chart, f"A{pivot_end + 3}")
+
+    if len(modes) < 2:
+        ws.cell(row=pivot_end + 20, column=1,
+                value="Only one strategy is present in this experiment. Run Baseline, Optimized and Routed separately to populate the comparison.").font = Font(size=9, italic=True, color="6B6B6B")
+
+
+def _write_tool_accuracy(wb: Workbook, job: dict) -> None:
+    ws = wb.create_sheet("Tool Accuracy")
+    ws.sheet_view.showGridLines = False
+    _fmt_title(ws, "A1", "Tool Accuracy")
+    ws["A2"] = "Measured against each frozen case's expected tools; unscored custom cases are excluded."
+    ws["A2"].font = Font(size=9, italic=True, color="6B6B6B")
+    rows = job.get("results") or []
+    models = job.get("models") or sorted({r.get("model") for r in rows if r.get("model")})
+    headers = ["Model", "Scored rows", "Correct tool sets", "Tool accuracy %", "Missing expected calls", "Extra calls", "Total tool calls"]
+    _apply_header(ws, 4, headers)
+    for i, model in enumerate(models, start=5):
+        mrows = [r for r in rows if r.get("model") == model]
+        scored = [r for r in mrows if r.get("tool_accuracy") is not None]
+        correct = sum(1 for r in scored if r.get("tool_accuracy"))
+        missing = extra = calls = 0
+        for r in mrows:
+            called = set(r.get("tools_called") or [])
+            expected = set(r.get("expected_tools") or [])
+            missing += len(expected - called)
+            extra += len(called - expected)
+            calls += len(called)
+        vals = [model, len(scored), correct,
+                round(correct / len(scored) * 100, 1) if scored else None,
+                missing, extra, calls]
+        for j, value in enumerate(vals, start=1):
+            c = ws.cell(row=i, column=j, value=value)
+            c.border = _BOX
+            if j >= 2:
+                c.alignment = Alignment(horizontal="center")
+    end = 4 + len(models)
+    _auto_width(ws, {1: 24, 2: 11, 3: 15, 4: 14, 5: 20, 6: 10, 7: 14})
+    if models:
+        chart = BarChart()
+        chart.type = "col"
+        chart.title = "Tool selection accuracy per model (%)"
+        chart.y_axis.title = "%"
+        chart.x_axis.title = "Model"
+        chart.y_axis.scaling.min = 0
+        chart.y_axis.scaling.max = 100
+        chart.height, chart.width = 8, 16
+        chart.add_data(Reference(ws, min_col=4, min_row=4, max_row=end), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=5, max_row=end))
+        chart.legend = None
+        ws.add_chart(chart, f"A{end + 3}")
+
+
+def _write_latency(wb: Workbook, job: dict) -> None:
+    ws = wb.create_sheet("Latency Analysis")
+    ws.sheet_view.showGridLines = False
+    _fmt_title(ws, "A1", "Latency Analysis")
+    ws["A2"] = "Wall-clock latency per model with 95% bootstrap intervals where available."
+    ws["A2"].font = Font(size=9, italic=True, color="6B6B6B")
+    stats = _stats_for(job)
+    models = job.get("models") or list(stats.get("models", {}).keys())
+    _apply_header(ws, 4, ["Model", "Runs", "Mean ms", "Mean 95% CI", "Median ms", "Median 95% CI", "p95 ms"])
+    for i, model in enumerate(models, start=5):
+        s = stats.get("models", {}).get(model) or {}
+        mean_ci = s.get("latency_mean_ms") or {}
+        med_ci = s.get("latency_median_ms") or {}
+        vals = [model, s.get("total", 0), mean_ci.get("estimate"), _ci_text(mean_ci, "ms"),
+                med_ci.get("estimate"), _ci_text(med_ci, "ms"), s.get("p95_latency_ms")]
+        for j, value in enumerate(vals, start=1):
+            c = ws.cell(row=i, column=j, value=value)
+            c.border = _BOX
+            if j >= 2:
+                c.alignment = Alignment(horizontal="center")
+    end = 4 + len(models)
+    _auto_width(ws, {1: 24, 2: 8, 3: 12, 4: 24, 5: 12, 6: 26, 7: 10})
+    if models:
+        chart = BarChart()
+        chart.type = "col"
+        chart.title = "Mean, median and p95 latency per model (ms)"
+        chart.y_axis.title = "ms"
+        chart.x_axis.title = "Model"
+        chart.height, chart.width = 8, 17
+        chart.add_data(Reference(ws, min_col=3, max_col=3, min_row=4, max_row=end), titles_from_data=True)
+        chart.add_data(Reference(ws, min_col=5, max_col=5, min_row=4, max_row=end), titles_from_data=True)
+        chart.add_data(Reference(ws, min_col=7, max_col=7, min_row=4, max_row=end), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=5, max_row=end))
+        ws.add_chart(chart, f"A{end + 3}")
+
+
+def _write_tokens(wb: Workbook, job: dict) -> None:
+    ws = wb.create_sheet("Token Usage")
+    ws.sheet_view.showGridLines = False
+    _fmt_title(ws, "A1", "Token Usage")
+    ws["A2"] = "Actual provider usage wins; chars/4 is a labelled proxy; missing telemetry stays blank."
+    ws["A2"].font = Font(size=9, italic=True, color="6B6B6B")
+    stats = _stats_for(job)
+    rows = job.get("results") or []
+    models = job.get("models") or list(stats.get("models", {}).keys())
+    _apply_header(ws, 4, ["Model", "Rows", "Rows actual", "Rows proxy", "Rows missing", "Avg tokens", "Total tokens", "Token source"])
+    for i, model in enumerate(models, start=5):
+        mrows = [r for r in rows if r.get("model") == model]
+        sources = [_row_tokens(r)[1] for r in mrows]
+        s = stats.get("models", {}).get(model) or {}
+        vals = [model, len(mrows), sources.count("actual"), sources.count("proxy"), sources.count("missing"),
+                s.get("avg_tokens"), s.get("total_tokens"), s.get("token_source")]
+        for j, value in enumerate(vals, start=1):
+            c = ws.cell(row=i, column=j, value=value)
+            c.border = _BOX
+            if j >= 2:
+                c.alignment = Alignment(horizontal="center")
+    end = 4 + len(models)
+    _auto_width(ws, {1: 24, 2: 8, 3: 11, 4: 10, 5: 11, 6: 11, 7: 13, 8: 12})
+    if models:
+        chart = BarChart()
+        chart.type = "col"
+        chart.title = "Average token usage per model"
+        chart.y_axis.title = "Tokens"
+        chart.x_axis.title = "Model"
+        chart.height, chart.width = 8, 16
+        chart.add_data(Reference(ws, min_col=6, min_row=4, max_row=end), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=5, max_row=end))
+        chart.legend = None
+        ws.add_chart(chart, f"A{end + 3}")
+
+
+def _write_cost(wb: Workbook, job: dict) -> None:
+    ws = wb.create_sheet("Cost Analysis")
+    ws.sheet_view.showGridLines = False
+    _fmt_title(ws, "A1", "Cost Analysis")
+    ws["A2"] = "Only shown when BENCHMARK_MODEL_PRICES provides a price. n/a means not measurable."
+    ws["A2"].font = Font(size=9, italic=True, color="6B6B6B")
+    stats = _stats_for(job)
+    models = job.get("models") or list(stats.get("models", {}).keys())
+    _apply_header(ws, 4, ["Model", "Price / 1M", "Total tokens", "Token source", "Successes", "Cost USD", "Cost / success", "Tokens / success"])
+    any_cost = False
+    for i, model in enumerate(models, start=5):
+        s = stats.get("models", {}).get(model) or {}
+        cost = s.get("cost_usd")
+        any_cost = any_cost or (cost is not None)
+        vals = [model, s.get("price_usd_per_1m_tokens"), s.get("total_tokens"), s.get("token_source"),
+                (s.get("success_rate_pct") or {}).get("n", 0), cost,
+                s.get("cost_per_success_usd"), s.get("tokens_per_success")]
+        for j, value in enumerate(vals, start=1):
+            c = ws.cell(row=i, column=j, value=value if value is not None else "n/a")
+            c.border = _BOX
+            if j >= 2:
+                c.alignment = Alignment(horizontal="center")
+    end = 4 + len(models)
+    _auto_width(ws, {1: 24, 2: 12, 3: 13, 4: 12, 5: 10, 6: 12, 7: 14, 8: 14})
+    if any_cost:
+        chart = BarChart()
+        chart.type = "col"
+        chart.title = "Cost per correct answer (USD)"
+        chart.y_axis.title = "USD"
+        chart.x_axis.title = "Model"
+        chart.height, chart.width = 8, 16
+        chart.add_data(Reference(ws, min_col=7, min_row=4, max_row=end), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=5, max_row=end))
+        chart.legend = None
+        ws.add_chart(chart, f"A{end + 3}")
+
+
+def _write_failure(wb: Workbook, job: dict) -> None:
+    ws = wb.create_sheet("Failure Analysis")
+    ws.sheet_view.showGridLines = False
+    _fmt_title(ws, "A1", "Failure Analysis")
+    ws["A2"] = "Deterministic taxonomy: ok / wrong_tools / empty_answer / timeout / http_error / exception."
+    ws["A2"].font = Font(size=9, italic=True, color="6B6B6B")
+    stats = _stats_for(job)
+    models = job.get("models") or list(stats.get("models", {}).keys())
+    _apply_header(ws, 4, ["Model", *FAILURE_KINDS])
+    for i, model in enumerate(models, start=5):
+        failures = (stats.get("models", {}).get(model) or {}).get("failures") or {}
+        ws.cell(row=i, column=1, value=model).border = _BOX
+        ws.cell(row=i, column=1).font = Font(bold=True, name="Consolas")
+        for j, kind in enumerate(FAILURE_KINDS, start=2):
+            c = ws.cell(row=i, column=j, value=failures.get(kind, 0))
+            c.border = _BOX
+            c.alignment = Alignment(horizontal="center")
+            if kind == "ok" and c.value:
+                c.fill = _OK_FILL
+            elif kind != "ok" and c.value:
+                c.fill = _BAD_FILL
+    end = 4 + len(models)
+    _auto_width(ws, {1: 24, **{i: 13 for i in range(2, 2 + len(FAILURE_KINDS))}})
+    if models:
+        chart = BarChart()
+        chart.type = "col"
+        chart.grouping = "stacked"
+        chart.overlap = 100
+        chart.title = "Failure taxonomy per model"
+        chart.y_axis.title = "Rows"
+        chart.x_axis.title = "Model"
+        chart.height, chart.width = 8, 17
+        chart.add_data(Reference(ws, min_col=2, max_col=1 + len(FAILURE_KINDS), min_row=4, max_row=end), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=5, max_row=end))
+        ws.add_chart(chart, f"A{end + 3}")
+
+    failed = [r for r in (job.get("results") or []) if not r.get("success") or r.get("error")]
+    start = end + 22
+    _fmt_title(ws, f"A{start}", f"Failed rows ({len(failed)})", size=12)
+    _apply_header(ws, start + 1, ["Model", "Strategy", "Case", "Status", "Error", "Tools called"])
+    for i, r in enumerate(failed, start=start + 2):
+        vals = [r.get("model"), r.get("mode", ""), r.get("id"), r.get("status"), r.get("error") or "",
+                ", ".join(r.get("tools_called") or [])]
+        for j, value in enumerate(vals, start=1):
+            c = ws.cell(row=i, column=j, value=value)
+            c.border = _BOX
+            c.alignment = Alignment(vertical="top", wrap_text=j in (5, 6))
+
+
+def _write_charts(wb: Workbook, job: dict) -> None:
+    ws = wb.create_sheet("Charts")
+    ws.sheet_view.showGridLines = False
+    _fmt_title(ws, "A1", "Charts - model, strategy and task performance")
+    ws["A2"] = "Every chart is backed by the tables on this sheet or another sheet in this workbook."
+    ws["A2"].font = Font(size=9, italic=True, color="6B6B6B")
+    stats = _stats_for(job)
+    models = job.get("models") or list(stats.get("models", {}).keys())
+
+    _apply_header(ws, 4, ["Model", "Success %", "Tool accuracy %", "Mean ms", "Median ms", "p95 ms", "Avg tokens", "Cost USD", "Cost / success"])
+    for i, model in enumerate(models, start=5):
+        s = stats.get("models", {}).get(model) or {}
+        vals = [model,
+                (s.get("success_rate_pct") or {}).get("p"),
+                (s.get("tool_accuracy_pct") or {}).get("p"),
+                (s.get("latency_mean_ms") or {}).get("estimate"),
+                (s.get("latency_median_ms") or {}).get("estimate"),
+                s.get("p95_latency_ms"),
+                s.get("avg_tokens"),
+                s.get("cost_usd"),
+                s.get("cost_per_success_usd")]
+        for j, value in enumerate(vals, start=1):
+            c = ws.cell(row=i, column=j, value=value)
+            c.border = _BOX
+            if j >= 2:
+                c.alignment = Alignment(horizontal="center")
+    end = 4 + len(models)
+
+    def add_chart(title: str, cols: list[int], anchor: str, y_title: str = "", kind: str = "col", stacked: bool = False):
+        chart = BarChart()
+        chart.type = kind
+        chart.title = title
+        chart.y_axis.title = y_title
+        chart.x_axis.title = "Model"
+        chart.height, chart.width = 8, 16
+        if stacked:
+            chart.grouping = "stacked"
+            chart.overlap = 100
+        for col in cols:
+            chart.add_data(Reference(ws, min_col=col, min_row=4, max_row=end), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=5, max_row=end))
+        ws.add_chart(chart, anchor)
+
+    if models:
+        add_chart("Task success rate", [2], "A16", "%")
+        add_chart("Tool accuracy", [3], "J16", "%")
+        add_chart("Latency mean / median / p95", [4, 5, 6], "A34", "ms")
+        add_chart("Average tokens", [7], "J34", "Tokens")
+        if any(ws.cell(row=i, column=8).value is not None for i in range(5, end + 1)):
+            add_chart("Cost per model", [8], "A52", "USD")
+            add_chart("Cost per correct answer", [9], "J52", "USD")
+
+    mode_rows = _mode_metrics(job)
+    modes = sorted({r["mode"] for r in mode_rows})
+    strategy_models = sorted({r["model"] for r in mode_rows})
+    if len(modes) > 1 and strategy_models:
+        _fmt_title(ws, "A70", "Strategy success % pivot", size=12)
+        _apply_header(ws, 71, ["Model", *modes])
+        for i, model in enumerate(strategy_models, start=72):
+            ws.cell(row=i, column=1, value=model).border = _BOX
+            ws.cell(row=i, column=1).font = Font(bold=True, name="Consolas")
+            for j, mode_name in enumerate(modes, start=2):
+                found = next((r for r in mode_rows if r["model"] == model and r["mode"] == mode_name), None)
+                c = ws.cell(row=i, column=j, value=found["success_pct"] if found else None)
+                c.border = _BOX
+                c.alignment = Alignment(horizontal="center")
+        send = 71 + len(strategy_models)
+        chart = BarChart()
+        chart.type = "col"
+        chart.title = "Baseline vs Optimized vs Routed"
+        chart.y_axis.title = "Success %"
+        chart.x_axis.title = "Model"
+        chart.height, chart.width = 8, 17
+        chart.add_data(Reference(ws, min_col=2, max_col=1 + len(modes), min_row=71, max_row=send), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=72, max_row=send))
+        ws.add_chart(chart, "J70")
+
+    task_models = models
+    task_ids = sorted({str(r.get("id")) for r in (job.get("results") or []) if r.get("id")})
+    tstart = 90
+    _fmt_title(ws, f"A{tstart}", "Per-task success %", size=12)
+    _apply_header(ws, tstart + 1, ["Task", *task_models])
+    for i, task_id in enumerate(task_ids, start=tstart + 2):
+        ws.cell(row=i, column=1, value=task_id).border = _BOX
+        for j, model in enumerate(task_models, start=2):
+            rows = [r for r in (job.get("results") or []) if str(r.get("id")) == task_id and r.get("model") == model]
+            value = round(sum(1 for r in rows if r.get("success")) / len(rows) * 100, 1) if rows else None
+            c = ws.cell(row=i, column=j, value=value)
+            c.border = _BOX
+            c.alignment = Alignment(horizontal="center")
+    tend = tstart + 1 + len(task_ids)
+    if task_ids and task_models:
+        chart = LineChart()
+        chart.title = "Per-task success rate by model"
+        chart.y_axis.title = "%"
+        chart.x_axis.title = "Task"
+        chart.height, chart.width = 9, 18
+        chart.add_data(Reference(ws, min_col=2, max_col=1 + len(task_models), min_row=tstart + 1, max_row=tend), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=tstart + 2, max_row=tend))
+        ws.add_chart(chart, "J90")
+
+
 def _model_stats_markdown(stats: dict, models: list[str]) -> list[str]:
     lines = [
         "| Model | Runs | Success % (95% CI) | Tool acc % (95% CI) | Median ms (95% CI) | p95 ms | Avg tokens | Est. cost USD | Cost/success |",
@@ -457,10 +881,13 @@ def _model_stats_markdown(stats: dict, models: list[str]) -> list[str]:
         s = stats.get("models", {}).get(m) or {}
         cost = s.get("cost_usd")
         cps = s.get("cost_per_success_usd")
+        has_rows = bool(s.get("total"))
+        p95 = f"{s.get('p95_latency_ms'):,.1f}" if has_rows and s.get("p95_latency_ms") is not None else "n/a"
+        tokens = f"{s.get('avg_tokens'):,.1f}" if has_rows and s.get("avg_tokens") is not None else "n/a"
         lines.append(
             f"| `{m}` | {s.get('total', 0)} | {_wilson_text(s.get('success_rate_pct') or {})} | "
             f"{_wilson_text(s.get('tool_accuracy_pct') or {})} | {_ci_text(s.get('latency_median_ms') or {})} | "
-            f"{s.get('p95_latency_ms', 0.0):,.1f} | {s.get('avg_tokens', 0.0):,.1f} | "
+            f"{p95} | {tokens} | "
             f"{'$' + format(cost, '.4f') if cost is not None else 'n/a'} | "
             f"{'$' + format(cps, '.4f') if cps is not None else 'n/a'} |"
         )
@@ -581,9 +1008,16 @@ def build_xlsx(job: dict[str, Any], file_name: str | None = None) -> bytes:
     wb.remove(wb["Sheet"])  # start clean
     _write_summary(wb, mode, metadata, models, summary)
     _write_statistics(wb, job)
+    _write_strategy_comparison(wb, job)
     _write_results(wb, results)
     _write_by_case(wb, results, models)
+    _write_tool_accuracy(wb, job)
+    _write_latency(wb, job)
+    _write_tokens(wb, job)
+    _write_cost(wb, job)
+    _write_failure(wb, job)
     _write_metadata(wb, mode, metadata, models, started, finished, file_name)
+    _write_charts(wb, job)
 
     # Page setup for printout
     for ws in wb.worksheets:

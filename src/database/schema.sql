@@ -61,6 +61,40 @@ CREATE TABLE IF NOT EXISTS llm_models (
     FOREIGN KEY (provider_id) REFERENCES llm_providers(provider_id) ON DELETE CASCADE
 );
 
+-- Persistent chat history and multi-model comparison records.
+CREATE TABLE IF NOT EXISTS chat_conversations (
+    conversation_id TEXT    PRIMARY KEY,
+    title           TEXT    NOT NULL DEFAULT 'New conversation',
+    mode            TEXT    NOT NULL DEFAULT 'single',
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    message_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT    NOT NULL,
+    request_id      TEXT    NOT NULL,
+    role            TEXT    NOT NULL,
+    content         TEXT    NOT NULL DEFAULT '',
+    model           TEXT,
+    provider        TEXT,
+    status          TEXT    NOT NULL DEFAULT 'success',
+    latency_ms      REAL,
+    steps           INTEGER,
+    tools_json      TEXT    NOT NULL DEFAULT '[]',
+    charts_json     TEXT    NOT NULL DEFAULT '[]',
+    tokens_in       INTEGER,
+    tokens_out      INTEGER,
+    tokens_total    INTEGER,
+    token_source    TEXT    NOT NULL DEFAULT 'missing',
+    cost_usd        REAL,
+    error           TEXT,
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (conversation_id) REFERENCES chat_conversations(conversation_id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_sales_product_date ON sales(product_id, sale_date);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
 CREATE INDEX IF NOT EXISTS idx_llm_models_provider ON llm_models(provider_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id, message_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_request ON chat_messages(request_id);

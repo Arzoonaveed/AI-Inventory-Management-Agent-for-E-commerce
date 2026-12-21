@@ -461,7 +461,8 @@
   /* ---------- agent call (live mode) ---------- */
   function callAgent(q, history) {
     var controller = new AbortController();
-    var timer = setTimeout(function () { controller.abort(); }, 120000);
+    // Local models may need longer on CPU, especially on their first request.
+    var timer = setTimeout(function () { controller.abort(); }, 300000);
     return fetch(window.appApiBase() + '/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -699,9 +700,9 @@
             </div>
           </div>
           <div class="chat-bench-panel" id="chat-bench-panel" style="display:none">
-            <div class="chat-bench-title">Benchmark mode</div>
+            <div class="chat-bench-title">One-question model comparison</div>
             <div class="chat-bench-models" id="chat-bench-models"></div>
-            <div class="sub">Your typed question will run through the benchmark pipeline across the selected models.</div>
+            <div class="sub">Runs this question once per selected model. For the full 20-question evaluation, use the Benchmarking page.</div>
           </div>
           <div class="chat-composer">
             <div class="chat-hints" id="chat-hints">

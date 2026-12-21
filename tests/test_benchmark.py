@@ -1,9 +1,13 @@
 """Offline unit tests for the Phase-6 benchmark runner (no network)."""
 import os
 import sys
+import threading
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.benchmark import runner
 from src.benchmark.dataset import BENCHMARK_PROMPTS, BENCHMARK_PROMPTS_V2, BENCHMARK_SUITES, DEFAULT_SUITE
 from src.benchmark.runner import (
     _aggregate,
@@ -130,6 +134,138 @@ def test_percentile_p95():
     p95 = _percentile([float(v) for v in vals], 95)
     assert 94.0 <= p95 <= 96.0
     assert _percentile([], 95) == 0.0
+
+
+@pytest.mark.parametrize("suite", ["v1", "v2"])
+def test_runner_executes_each_suite(suite, tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "BENCHMARK_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(runner, "_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(runner, "BENCHMARK_WARMUP", 0)
+    monkeypatch.setattr(runner, "create_inventory_agent", lambda **kwargs: object())
+    monkeypatch.setattr(runner, "_release_model", lambda model: None)
+    monkeypatch.setattr(runner, "run_single", lambda agent, prompt, model, mode="baseline", trace=None: {
+        "id": prompt["id"], "question": prompt["question"], "category": prompt.get("category", ""),
+        "model": model, "mode": mode, "status": "passed", "success": True,
+        "tool_accuracy": True, "tools_called": [], "expected_tools": [],
+        "expected_any": [], "steps": 1, "latency_ms": 5.0, "tokens_proxy": 1,
+        "forecast_metrics": {}, "answer_preview": "ok", "error": "",
+    })
+    prompt_id = BENCHMARK_SUITES[suite]["prompts"][0]["id"]
+    job_id = f"suite-{suite}-test"
+    runner._jobs[job_id] = {
+        "id": job_id, "status": "queued", "mode": "baseline", "modes": ["baseline"],
+        "suite": suite, "models": ["m1"], "prompt_ids": [prompt_id], "repeats": 1,
+        "total": 0, "done": 0, "progress_pct": 0.0, "current_model": "",
+        "current_prompt": "", "results": [], "summary": {}, "error": "", "file": "",
+        "started_at": "", "metadata": {},
+    }
+    runner._cancel_events[job_id] = threading.Event()
+    try:
+        runner.run_benchmark_job(
+            job_id, ["m1"], [prompt_id], repeats=1, mode="baseline", suite=suite,
+        )
+        job = runner._jobs[job_id]
+        assert job["status"] == "done"
+        assert job["done"] == 1
+        assert job["results"][0]["id"] == prompt_id
+        assert job["results"][0]["suite"] == suite
+    finally:
+        runner._jobs.pop(job_id, None)
+        runner._cancel_events.pop(job_id, None)
+
+
+def test_multi_strategy_job_records_each_mode(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "BENCHMARK_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(runner, "_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(runner, "create_inventory_agent", lambda **kwargs: object())
+    monkeypatch.setattr(runner, "_release_model", lambda model: None)
+
+    def fake_run_single(agent, prompt, model, mode="baseline", trace=None):
+        return {
+            "id": prompt["id"], "question": prompt["question"], "category": prompt.get("category", ""),
+            "model": model, "mode": mode, "status": "passed", "success": True,
+            "tool_accuracy": True, "tools_called": ["inventory_summary"],
+            "expected_tools": prompt.get("expected_tools", []), "expected_any": [],
+            "steps": 1, "latency_ms": 10.0, "tokens_proxy": 2, "forecast_metrics": {},
+            "answer_preview": "ok", "error": "",
+        }
+
+    monkeypatch.setattr(runner, "run_single", fake_run_single)
+    job_id = "multi-strategy-test"
+    runner._jobs[job_id] = {
+        "id": job_id, "status": "queued", "mode": "full", "modes": ["baseline", "optimized"],
+        "suite": "v2", "models": ["m1"], "prompt_ids": ["c01"], "repeats": 1,
+        "total": 0, "done": 0, "progress_pct": 0.0, "current_model": "",
+        "current_prompt": "", "results": [], "summary": {}, "error": "", "file": "",
+        "started_at": "", "metadata": {},
+    }
+    runner._cancel_events[job_id] = threading.Event()
+    try:
+        runner.run_benchmark_job(
+            job_id, ["m1"], ["c01"], repeats=1, mode="baseline", suite="v2",
+            modes=["baseline", "optimized"],
+        )
+        job = runner._jobs[job_id]
+        assert job["total"] == 2
+        assert job["done"] == 2
+        assert job["status"] == "done"
+        assert {r["mode"] for r in job["results"]} == {"baseline", "optimized"}
+        assert set(job["summary_by_mode"]) == {"baseline::m1", "optimized::m1"}
+    finally:
+        runner._jobs.pop(job_id, None)
+        runner._cancel_events.pop(job_id, None)
+
+
+def test_resume_skips_saved_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "BENCHMARK_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(runner, "_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(runner, "BENCHMARK_WARMUP", 0)
+    monkeypatch.setattr(runner, "create_inventory_agent", lambda **kwargs: object())
+    monkeypatch.setattr(runner, "_release_model", lambda model: None)
+    calls = []
+
+    def fake_run_single(agent, prompt, model, mode="baseline", trace=None):
+        calls.append((model, mode, prompt["id"]))
+        return {
+            "id": prompt["id"], "question": prompt["question"], "category": prompt.get("category", ""),
+            "model": model, "mode": mode, "status": "passed", "success": True,
+            "tool_accuracy": True, "tools_called": ["inventory_summary"],
+            "expected_tools": prompt.get("expected_tools", []), "expected_any": [],
+            "steps": 1, "latency_ms": 10.0, "tokens_proxy": 2, "forecast_metrics": {},
+            "answer_preview": "ok", "error": "",
+        }
+
+    monkeypatch.setattr(runner, "run_single", fake_run_single)
+    existing = {
+        "id": "c01", "question": "saved question", "category": "inventory", "model": "m1",
+        "mode": "baseline", "status": "passed", "success": True, "tool_accuracy": True,
+        "tools_called": ["inventory_summary"], "expected_tools": [], "expected_any": [],
+        "steps": 1, "latency_ms": 10.0, "tokens_proxy": 2, "forecast_metrics": {},
+        "answer_preview": "ok", "error": "", "repeat": 1,
+    }
+    job_id = "resume-test"
+    runner._jobs[job_id] = {
+        "id": job_id, "status": "interrupted", "mode": "full", "modes": ["baseline", "optimized"],
+        "suite": "v2", "models": ["m1"], "prompt_ids": ["c01"], "repeats": 1,
+        "total": 2, "done": 1, "progress_pct": 50.0, "current_model": "",
+        "current_prompt": "", "results": [existing], "summary": {}, "error": "",
+        "file": "", "started_at": "", "metadata": {},
+    }
+    runner._cancel_events[job_id] = threading.Event()
+    try:
+        runner.run_benchmark_job(
+            job_id, ["m1"], ["c01"], repeats=1, mode="baseline", suite="v2",
+            modes=["baseline", "optimized"], resume=True,
+        )
+        job = runner._jobs[job_id]
+        keys = [(r["model"], r["mode"], r["id"], r["repeat"]) for r in job["results"]]
+        assert len(keys) == len(set(keys)) == 2
+        assert calls == [("m1", "optimized", "c01")]
+        assert job["done"] == 2
+        assert job["status"] == "done"
+    finally:
+        runner._jobs.pop(job_id, None)
+        runner._cancel_events.pop(job_id, None)
 
 
 def test_aggregate_computes_median_p95_and_forecast():

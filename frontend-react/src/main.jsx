@@ -13,6 +13,7 @@ import '@fontsource/ibm-plex-mono/latin-500.css';
 
 import './styles/tokens.css';
 import './styles/app.css';
+import './styles/premium.css';
 
 // Server-state cache: views share one client, so navigating back to a view
 // shows cached data instantly and refetches only when stale.

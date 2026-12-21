@@ -13,7 +13,13 @@ from src.services.import_service import TEMPLATES, import_products, import_sales
 from src.config import DATABASE_PATH, LLM_MODEL
 from src.services.dashboard_service import build_dashboard_payload, list_products_with_sales
 from src.services.forecast_service import forecast_demand, validate_forecast
-from src.services.inventory_service import get_product, list_low_stock, list_out_of_stock
+from src.services.inventory_service import (
+    create_product,
+    get_product,
+    list_low_stock,
+    list_out_of_stock,
+    update_product,
+)
 from src.services.llm_settings_service import resolve_model
 from src.services.reorder_service import recommend_all, what_if_analysis
 from src.services.sales_service import (
@@ -54,9 +60,36 @@ def dashboard() -> dict:
     return build_dashboard_payload()
 
 
+class ProductPayload(BaseModel):
+    sku: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=200)
+    category: str = Field(min_length=1, max_length=120)
+    price: float = Field(ge=0)
+    cost: float = Field(default=0, ge=0)
+    min_stock_threshold: int = Field(default=20, ge=0)
+    supplier: str = Field(default="", max_length=200)
+    current_stock: int = Field(default=0, ge=0)
+
+
 @router.get("/products")
 def products() -> dict:
     return {"products": list_products_with_sales()}
+
+
+@router.post("/products")
+def create_product_endpoint(payload: ProductPayload) -> dict:
+    try:
+        return create_product(**payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/products/{product_id}")
+def update_product_endpoint(product_id: int, payload: ProductPayload) -> dict:
+    try:
+        return update_product(product_id, **payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/low-stock")

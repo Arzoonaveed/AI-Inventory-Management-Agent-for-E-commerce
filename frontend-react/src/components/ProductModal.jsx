@@ -1,7 +1,11 @@
 import React from 'react';
 import { api, money, number, statusOf } from '../api';
-import { Modal, StatusBadge, Loading, ErrorState, FooterNote } from './Primitives.jsx';
+import { Modal, Loading, ErrorState, FooterNote } from './Primitives.jsx';
+import { StatusPill, Tag, MetricGrid, MetricCard, KeyValue } from './UI.jsx';
 import { LineChart, lineDataset, PALETTE } from './Charts.jsx';
+
+const STATUS_LABEL = { ok: 'Healthy', low: 'Low stock', out: 'Out of stock' };
+const STATUS_TONE = { ok: 'ok', low: 'warn', out: 'danger' };
 
 /** Product detail + demand forecast, opened from any product row. */
 export default function ProductModal({ product, onClose, mode }) {
@@ -29,85 +33,79 @@ export default function ProductModal({ product, onClose, mode }) {
   const padding = new Array(historyValues.length).fill(null);
 
   return (
-    <Modal title={`${product.sku} — ${product.name}`} onClose={onClose}>
-      <div className="kv-grid" style={{ marginBottom: 20 }}>
-        <div className="kv-item">
-          <div className="kv-key">Status</div>
-          <div className="kv-val"><StatusBadge status={status} /></div>
-        </div>
-        <div className="kv-item">
-          <div className="kv-key">Category</div>
-          <div className="kv-val">{product.category}</div>
-        </div>
-        <div className="kv-item">
-          <div className="kv-key">Current stock</div>
-          <div className="kv-val">{number(product.current_stock)} units</div>
-        </div>
-        <div className="kv-item">
-          <div className="kv-key">Min threshold</div>
-          <div className="kv-val">{number(product.min_stock_threshold)} units</div>
-        </div>
-        <div className="kv-item">
-          <div className="kv-key">Unit price</div>
-          <div className="kv-val">{money(product.price)}</div>
-        </div>
-        <div className="kv-item">
-          <div className="kv-key">Lifetime units sold</div>
-          <div className="kv-val">{number(product.total_units_sold)}</div>
-        </div>
-      </div>
-
-      {state.loading && <Loading label="Computing demand forecast…" />}
-      {state.error && (
-        <ErrorState
-          message={mode === 'snapshot' ? 'Forecasts require the FastAPI backend. Start uvicorn to enable this view.' : state.error}
-        />
-      )}
-      {data && (
-        <>
-          <div className="grid stats" style={{ marginBottom: 16 }}>
-            <div className="stat-card">
-              <div className="stat-label">Forecast total</div>
-              <div className="stat-value">{number(data.forecast_total)}</div>
-              <div className="stat-hint">next {data.forecast?.length ?? 0} days</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">Method</div>
-              <div className="stat-value" style={{ fontSize: 'var(--fs-md)', textTransform: 'capitalize' }}>
-                {String(data.method || '-').replaceAll('_', ' ')}
-              </div>
-              <div className="stat-hint">validated forecast</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">MAE</div>
-              <div className="stat-value">{data.metrics?.mae != null ? Number(data.metrics.mae).toFixed(2) : '—'}</div>
-              <div className="stat-hint">mean absolute error</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">MAPE</div>
-              <div className="stat-value">{data.metrics?.mape != null ? `${Number(data.metrics.mape).toFixed(1)}%` : '—'}</div>
-              <div className="stat-hint">mean abs. % error</div>
+    <Modal title={`${product.sku || 'Product'} — ${product.name}`} onClose={onClose}>
+      <div className="premium product-detail">
+        <div className="product-detail-identity">
+          <div>
+            <div className="product-detail-name">{product.name}</div>
+            <div className="cluster" style={{ marginTop: 5 }}>
+              {product.sku && <span className="code">{product.sku}</span>}
+              {product.category && <Tag tone="teal">{product.category}</Tag>}
+              {product.supplier && <span className="muted" style={{ fontSize: 10.5 }}>{product.supplier}</span>}
             </div>
           </div>
+          <StatusPill tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</StatusPill>
+        </div>
 
-          <LineChart
-            height="chart-sm"
-            labels={allLabels}
-            datasets={[
-              lineDataset('Actual units (90d)', historyValues, PALETTE.info, false),
-              {
-                ...lineDataset('Forecast units', [...padding, ...forecastValues], PALETTE.accent, false),
-                borderDash: [5, 4],
-                pointRadius: 2,
-              },
-            ]}
+        <KeyValue
+          columns={3}
+          items={[
+            ['Current stock', `${number(product.current_stock)} units`],
+            ['Min threshold', `${number(product.min_stock_threshold)} units`],
+            ['Unit price', money(product.price)],
+            ['Category', product.category || '—'],
+            ['Supplier', product.supplier || '—'],
+            ['Lifetime units sold', number(product.total_units_sold)],
+          ]}
+        />
+
+        {state.loading && <Loading label="Computing demand forecast…" />}
+        {state.error && (
+          <ErrorState
+            message={mode === 'snapshot' ? 'Forecasts require the FastAPI backend. Start uvicorn to enable this view.' : state.error}
           />
-          <FooterNote>
-            History comes from SQLite sales. Forecast and MAE/MAPE are produced by the validated Python
-            forecasting service — the LLM never invents these numbers.
-          </FooterNote>
-        </>
-      )}
+        )}
+        {data && (
+          <>
+            <div className="product-detail-divider" />
+            <MetricGrid>
+              <MetricCard label="Forecast total" value={number(data.forecast_total)} hint={`Next ${data.forecast?.length ?? 0} days`} icon="sales" />
+              <MetricCard
+                label="Method"
+                value={<span style={{ textTransform: 'capitalize' }}>{String(data.method || '-').replaceAll('_', ' ')}</span>}
+                hint="Validated forecast"
+                icon="benchmark"
+                tone="info"
+              />
+              <MetricCard label="MAE" value={data.metrics?.mae != null ? Number(data.metrics.mae).toFixed(2) : '—'} hint="Mean absolute error" icon="alert" tone="warn" />
+              <MetricCard label="MAPE" value={data.metrics?.mape != null ? `${Number(data.metrics.mape).toFixed(1)}%` : '—'} hint="Mean abs. % error" icon="dashboard" tone="ok" />
+            </MetricGrid>
+
+            <div className="product-forecast-chart">
+              <LineChart
+                height="chart-sm"
+                labels={allLabels}
+                datasets={[
+                  lineDataset('Actual units (90d)', historyValues, PALETTE.info, false),
+                  {
+                    ...lineDataset('Forecast units', [...padding, ...forecastValues], PALETTE.accent, false),
+                    borderDash: [5, 4],
+                    pointRadius: 2,
+                  },
+                ]}
+              />
+            </div>
+            <div className="chart-legend-note">
+              <span className="legend-swatch"><i style={{ '--swatch': PALETTE.info }} />Actual units</span>
+              <span className="legend-swatch"><i style={{ '--swatch': PALETTE.accent }} />Forecast units</span>
+            </div>
+            <FooterNote>
+              History comes from SQLite sales. Forecast and MAE/MAPE are produced by the validated Python
+              forecasting service — the LLM never invents these numbers.
+            </FooterNote>
+          </>
+        )}
+      </div>
     </Modal>
   );
 }

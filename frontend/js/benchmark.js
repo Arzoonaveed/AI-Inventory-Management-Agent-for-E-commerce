@@ -48,10 +48,10 @@
       <div class="section" id="bench-table-wrap" style="display:none">
         <h3>Live results <span class="sub">(newest last - scrolls down as it runs)</span></h3>
         <table>
-          <thead><tr><th>#</th><th>Model</th><th>Prompt</th><th>Status</th><th class="num">Latency</th><th class="num">Steps</th><th class="num">Tokens*</th><th class="num">Forecast MAE/MAPE</th><th>Tools</th><th>Answer</th></tr></thead>
+          <thead><tr><th>#</th><th>Model</th><th>Prompt</th><th>Status</th><th class="num">Latency</th><th class="num">Steps</th><th class="num">Tokens*</th><th>Tools</th><th>Answer</th></tr></thead>
           <tbody id="bench-rows"></tbody>
         </table>
-        <p class="sub">* tokens = chars / 4 proxy (provider usage not always returned) + steps = LLM calls. Forecast MAE/MAPE is ground-truth from SQLite validation, shown for p10-p12.</p>
+        <p class="sub">* tokens = chars / 4 proxy (provider usage not always returned) + steps = LLM calls.</p>
       </div>`;
   }
 
@@ -333,11 +333,9 @@
     if (!tbody) return;
     tbody.innerHTML = rows.map(function (r, i) {
       var cls = r.status === 'error' ? 'bench-fail' : (r.tool_accuracy && r.success ? 'bench-pass' : 'bench-warn');
-      var tools = (r.tools_called || []).map(function (t) { return `<span class="bench-tool">${esc(t)}</span>`; }).join(' ');
-      var preview = esc((r.answer_preview || r.error || '').slice(0, 140));
-      var fm = r.forecast_metrics || {};
-      var fmCell = (fm.mae != null) ? (fm.mae + ' / ' + (fm.mape != null ? fm.mape + '%' : '-')) : '<span class="sub">-</span>';
-      return `<tr><td>${i + 1}</td><td><code>${esc(r.model)}</code>${r.mode ? `<br><span class="sub">${esc(r.mode)}</span>` : ''}${r.suite ? `<br><span class="sub">${esc(r.suite)}</span>` : ''}</td><td><strong>${esc(r.id)}</strong> ${esc(r.question)} ${r.repeat && r.repeat > 1 ? `<span class="sub">r${r.repeat}</span>` : ''}</td><td><span class="status ${cls}">${esc(r.status)}</span></td><td class="num">${r.latency_ms} ms</td><td class="num">${r.steps}</td><td class="num">${r.tokens_proxy != null ? r.tokens_proxy : '-'}</td><td class="num">${fmCell}</td><td>${tools || '<span class="sub">-</span>'}</td><td class="sub" style="max-width:280px">${preview}</td></tr>`;
+       var tools = (r.tools_called || []).map(function (t) { return `<span class="bench-tool">${esc(t)}</span>`; }).join(' ');
+       var preview = esc((r.answer_preview || r.error || '').slice(0, 140));
+       return `<tr><td>${i + 1}</td><td><code>${esc(r.model)}</code>${r.mode ? `<br><span class="sub">${esc(r.mode)}</span>` : ''}${r.suite ? `<br><span class="sub">${esc(r.suite)}</span>` : ''}</td><td><strong>${esc(r.id)}</strong> ${esc(r.question)} ${r.repeat && r.repeat > 1 ? `<span class="sub">r${r.repeat}</span>` : ''}</td><td><span class="status ${cls}">${esc(r.status)}</span></td><td class="num">${r.latency_ms} ms</td><td class="num">${r.steps}</td><td class="num">${r.tokens_proxy != null ? r.tokens_proxy : '-'}</td><td>${tools || '<span class="sub">-</span>'}</td><td class="sub" style="max-width:280px">${preview}</td></tr>`;
     }).join('');
     // keep latest visible
     var wrap = $('bench-table-wrap');
@@ -354,13 +352,12 @@
     $('bench-summary').innerHTML = `
       <h3>Summary so far <span class="sub">(accumulated live${mode}${suite})</span></h3>
       <table>
-        <thead><tr><th>Model</th><th class="num">Runs</th><th class="num">Success rate</th><th class="num">Tool accuracy</th><th class="num">Median latency</th><th class="num">p95 latency</th><th class="num">Avg steps</th><th class="num">Avg tokens*</th><th class="num">Forecast MAE</th><th class="num">MAPE</th></tr></thead>
-        <tbody>${models.map(function (m) {
-          var s = summary[m];
-          var mae = s.forecast_mae != null ? s.forecast_mae : '-';
-          var mape = s.forecast_mape != null ? s.forecast_mape + '%' : '-';
-          return `<tr><td><code>${esc(m)}</code></td><td class="num">${s.total || 0}</td><td class="num">${s.success_rate || 0}%</td><td class="num">${s.tool_accuracy || 0}%</td><td class="num">${s.median_latency_ms != null ? s.median_latency_ms : s.avg_latency_ms} ms</td><td class="num">${s.p95_latency_ms || 0} ms</td><td class="num">${s.avg_steps || 0}</td><td class="num">${s.avg_tokens || 0}</td><td class="num">${mae}</td><td class="num">${mape}</td></tr>`;
-        }).join('')}</tbody>
+       <thead><tr><th>Model</th><th class="num">Runs</th><th class="num">Success rate</th><th class="num">Tool accuracy</th><th class="num">Median latency</th><th class="num">p95 latency</th><th class="num">Avg steps</th><th class="num">Avg tokens*</th></tr></thead>
+         <tbody>${models.map(function (m) {
+           var s = summary[m];
+           var ta = s.tool_accuracy != null ? s.tool_accuracy + '%' : '-';
+           return `<tr><td><code>${esc(m)}</code></td><td class="num">${s.total || 0}</td><td class="num">${s.success_rate != null ? s.success_rate : 0}%</td><td class="num">${ta}</td><td class="num">${s.median_latency_ms != null ? s.median_latency_ms : s.avg_latency_ms} ms</td><td class="num">${s.p95_latency_ms != null ? s.p95_latency_ms : 0} ms</td><td class="num">${s.avg_steps != null ? s.avg_steps : 0}</td><td class="num">${s.avg_tokens != null ? s.avg_tokens : 0}</td></tr>`;
+         }).join('')}</tbody>
       </table>
       <p class="sub" style="margin-top:6px">Viva line: -> lower median/p95 latency + fewer steps with similar accuracy = more cost-efficient. Run Baseline and Optimized with the same models/cases and compare accuracy vs latency. Full evidence (date, hardware, settings, every row + errors) saved to <code>benchmark_results/</code>.</p>`;
   }

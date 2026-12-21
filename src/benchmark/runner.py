@@ -166,7 +166,7 @@ def _aggregate(results: list[dict]) -> dict:
     Returns numbers the dashboard summary table renders directly.
     """
     empty = {
-        "total": 0, "success_rate": 0.0, "tool_accuracy": 0.0,
+        "total": 0, "success_rate": 0.0, "tool_accuracy": None,
         "avg_latency_ms": 0.0, "median_latency_ms": 0.0, "p95_latency_ms": 0.0,
         "avg_steps": 0.0, "avg_tokens": 0.0, "token_source": "none",
         "forecast_mae": None, "forecast_mape": None,
@@ -191,10 +191,11 @@ def _aggregate(results: list[dict]) -> dict:
             forecast_mae = round(statistics.mean(maes), 3)
         if mapes:
             forecast_mape = round(statistics.mean(mapes), 3)
+    scored = [r for r in results if r.get("tool_accuracy") is not None]
     return {
         "total": len(results),
         "success_rate": round(sum(1 for r in results if r.get("success")) / len(results) * 100, 1),
-        "tool_accuracy": round(sum(1 for r in results if r.get("tool_accuracy")) / len(results) * 100, 1),
+        "tool_accuracy": round(sum(1 for r in scored if r.get("tool_accuracy")) / len(scored) * 100, 1) if scored else None,
         "avg_latency_ms": round(statistics.mean(latencies), 1) if latencies else 0.0,
         "median_latency_ms": round(statistics.median(latencies), 1) if latencies else 0.0,
         "p95_latency_ms": round(_percentile(latencies, 95), 1) if latencies else 0.0,
@@ -216,6 +217,7 @@ def _checkpoint_payload(job: dict) -> dict:
         "id": job.get("id"),
         "status": job.get("status"),
         "mode": job.get("mode"),
+        "modes": job.get("modes", []),
         "suite": job.get("suite"),
         "custom_questions": job.get("custom_questions", []),
         "models": job.get("models", []),
@@ -297,9 +299,12 @@ def _restore_jobs() -> None:
             if job.get("status") in ("running", "queued"):
                 job["status"] = "interrupted"
                 job["error"] = ("Server restarted while this job was running. "
-                                "Finished rows were kept; start a new run to complete it.")
+                                "Finished rows were kept; resume to continue.")
+                job["cancel_requested"] = False
             job["results"] = results
             job["done"] = len(results)
+            if job.get("status") == "interrupted":
+                job["current_prompt"] = f"Interrupted after {len(results)} saved row(s). Resume to continue."
             models = job.get("models") or []
             if results:
                 summary = {}
@@ -332,7 +337,9 @@ def run_single(agent, prompt: dict, model: str, mode: str = "baseline", trace: A
         answer = (result.get("answer") or "").strip()
         tools = result.get("tools") or []
         usage = result.get("usage") or {}
-        tool_ok = _score_tools(prompt.get("expected_tools") or [], tools, prompt.get("expected_any") or [])
+        tool_ok = None if prompt.get("custom_question") else _score_tools(
+            prompt.get("expected_tools") or [], tools, prompt.get("expected_any") or []
+        )
         guard_ok = _guardrail_ok(prompt, answer)
         # Success = non-empty answer AND at least one real tool call AND the
         # anti-hallucination guardrail. A bare text answer is not success,
@@ -345,7 +352,7 @@ def run_single(agent, prompt: dict, model: str, mode: str = "baseline", trace: A
             "category": prompt.get("category", ""),
             "model": model,
             "mode": mode,
-            "status": "passed" if (ok and tool_ok) else ("success" if ok else "failed"),
+            "status": ("success (unscored)" if ok else "failed") if tool_ok is None else ("passed" if (ok and tool_ok) else ("success" if ok else "failed")),
             "success": ok,
             "tool_accuracy": tool_ok,
             "guardrail_ok": guard_ok,
@@ -372,7 +379,8 @@ def run_single(agent, prompt: dict, model: str, mode: str = "baseline", trace: A
             "mode": mode,
             "status": "error",
             "success": False,
-            "tool_accuracy": False,
+            # No model response means tool selection could not be scored.
+            "tool_accuracy": None,
             "guardrail_ok": False,
             "tools_called": [],
             "expected_tools": prompt.get("expected_tools") or [],
@@ -400,6 +408,7 @@ def _resolve_suite_prompts(suite: str | None, custom_questions: Optional[list[st
                 "category": "custom",
                 "expected_tools": [],
                 "expected_any": [],
+                "custom_question": True,
                 "notes": "Custom user prompt from chat UI.",
             })
         return prompts, "custom"
@@ -416,6 +425,7 @@ def _save_run(job: dict) -> Path:
     payload = {
         "id": job["id"],
         "mode": job.get("mode", "baseline"),
+        "modes": job.get("modes", []),
         "suite": job.get("suite", DEFAULT_SUITE),
         "custom_questions": job.get("custom_questions", []),
         "started_at": job.get("started_at", ""),
@@ -435,34 +445,58 @@ def _save_run(job: dict) -> Path:
 
 def run_benchmark_job(job_id: str, models: list[str], prompt_ids: list[str] | None = None,
                       repeats: int = 1, mode: str = "baseline", suite: str | None = None,
-                      custom_questions: Optional[list[str]] = None) -> None:
-    """Background thread body. Updates the job dict for live polling."""
-    mode = mode if mode in VALID_MODES else "baseline"
+                      custom_questions: Optional[list[str]] = None,
+                      modes: Optional[list[str]] = None, resume: bool = False) -> None:
+    """Background thread body. Updates the job dict for live polling.
+
+    ``modes`` runs several prompt strategies inside one durable experiment
+    (e.g. baseline + optimized + routed). Rows keep their own mode field.
+    ``resume`` continues an interrupted job from its saved rows.
+    """
+    mode_list = [m for m in (modes or [mode]) if m in VALID_MODES] or ["baseline"]
     suite_prompts, resolved_suite = _resolve_suite_prompts(suite, custom_questions)
     with _lock:
         job = _jobs[job_id]
         job["status"] = "running"
-        job["mode"] = mode
+        job["mode"] = mode_list[0] if len(mode_list) == 1 else "full"
+        job["modes"] = mode_list
         job["suite"] = resolved_suite
+        job["error"] = ""
+        job["finished_at"] = ""
 
     prompts = [p for p in suite_prompts if (not prompt_ids or p["id"] in prompt_ids)]
-    total_runs = len(models) * len(prompts) * max(1, repeats)
+    total_runs = len(models) * len(prompts) * max(1, repeats) * len(mode_list)
     with _lock:
         job["total"] = total_runs
 
     cancel_event = _cancel_events.get(job_id)
-    results: list[dict] = []
-    done = 0
+    results: list[dict] = list(job.get("results") or []) if resume else []
+    done = len(results)
+    completed_keys = {
+        (r.get("model"), r.get("mode"), r.get("id"), int(r.get("repeat") or 1))
+        for r in results
+    }
     agent_cache: dict[tuple, Any] = {}
 
-    def agent_for(model: str, prompt: dict) -> Any:
-        """One agent per (model, mode, routed tool set); LLM clients are cached."""
-        tools = tuple(route_tools(prompt["question"])) if mode == "routed" else ()
-        key = (model, mode, tools)
+    if resume:
+        with _lock:
+            for model in models:
+                model_rows = [r for r in results if r.get("model") == model]
+                job["summary"][model] = {**_aggregate(model_rows), "rows": model_rows}
+                for run_mode in mode_list:
+                    mode_rows = [r for r in model_rows if r.get("mode") == run_mode]
+                    job.setdefault("summary_by_mode", {})[f"{run_mode}::{model}"] = _aggregate(mode_rows)
+            job["done"] = done
+            job["progress_pct"] = round(done / total_runs * 100, 1) if total_runs else 0.0
+
+    def agent_for(model: str, prompt: dict, run_mode: str) -> Any:
+        """One agent per (model, strategy, routed tool set); LLM clients are cached."""
+        tools = tuple(route_tools(prompt["question"])) if run_mode == "routed" else ()
+        key = (model, run_mode, tools)
         if key not in agent_cache:
             agent_cache[key] = create_inventory_agent(
                 model_name=model,
-                mode=mode,
+                mode=run_mode,
                 temperature=BENCHMARK_TEMPERATURE,
                 tool_names=list(tools) or None,
             )
@@ -471,50 +505,61 @@ def run_benchmark_job(job_id: str, models: list[str], prompt_ids: list[str] | No
     warmup_prompt = {"id": "warmup", "question": "Warm-up. Reply with the single word OK.",
                      "category": "warmup", "expected_tools": [], "expected_any": []}
     try:
-        for model in models:
+        for run_mode in mode_list:
             if cancel_event is not None and cancel_event.is_set():
                 break
-            with _lock:
-                if model not in job["summary"]:
-                    job["summary"][model] = {**_aggregate([]), "rows": []}
-                job["current_model"] = model
-                job["current_prompt"] = f"[{resolved_suite}/{mode}] [{model}] warm-up (excluded)"
-            # Warm-up call: never recorded, so model loading / cold start is
-            # not counted as task time.
-            if BENCHMARK_WARMUP:
-                try:
-                    run_single(agent_for(model, warmup_prompt), warmup_prompt, model, mode=mode)
-                except Exception:
-                    pass
-            for _rep in range(1, max(1, repeats) + 1):
+            for model in models:
                 if cancel_event is not None and cancel_event.is_set():
                     break
-                for prompt in prompts:
+                with _lock:
+                    if model not in job["summary"]:
+                        job["summary"][model] = {**_aggregate([]), "rows": []}
+                    job["current_model"] = model
+                    job["current_prompt"] = f"[{resolved_suite}/{run_mode}] [{model}] warm-up (excluded)"
+                # Warm-up call: never recorded, so model loading / cold start
+                # is not counted as task time.
+                if BENCHMARK_WARMUP:
+                    try:
+                        run_single(agent_for(model, warmup_prompt, run_mode), warmup_prompt, model, mode=run_mode)
+                    except Exception:
+                        pass
+                for _rep in range(1, max(1, repeats) + 1):
                     if cancel_event is not None and cancel_event.is_set():
                         break
-                    with _lock:
-                        job["current_prompt"] = f"[{resolved_suite}/{mode}] [{model}] {prompt['id']}: {prompt['question']}"
-                    trace_events: list[dict] = []
-                    trace = BenchmarkTrace(model=model, prompt_id=prompt["id"], shared_events=trace_events)
-                    with _lock:
-                        job["trace"] = trace_events
-                    row = run_single(agent_for(model, prompt), prompt, model, mode=mode, trace=trace)
-                    row["repeat"] = _rep
-                    row["suite"] = resolved_suite
-                    row["trace"] = list(trace_events)
-                    done += 1
-                    with _lock:
-                        results.append(row)
-                        job["results"] = results
-                        job["done"] = done
-                        job["progress_pct"] = round(done / total_runs * 100, 1) if total_runs else 100.0
-                        model_rows = [r for r in results if r["model"] == model]
-                        job["summary"][model] = {**_aggregate(model_rows), "rows": model_rows}
-                        job["current_prompt"] = ""
-                    # Durability: one row line + one compact checkpoint per row.
-                    _append_row(job_id, row)
-                    _persist_checkpoint(job_id)
-            _release_model(model)
+                    for prompt in prompts:
+                        if cancel_event is not None and cancel_event.is_set():
+                            break
+                        if (model, run_mode, prompt["id"], _rep) in completed_keys:
+                            continue
+                        with _lock:
+                            job["current_prompt"] = (
+                                f"[{resolved_suite}/{run_mode}] [{model}] rep {_rep}/{max(1, repeats)} · "
+                                f"{prompt['id']}: {prompt['question']}"
+                            )
+                        trace_events: list[dict] = []
+                        trace = BenchmarkTrace(model=model, prompt_id=prompt["id"], shared_events=trace_events)
+                        with _lock:
+                            job["trace"] = trace_events
+                        row = run_single(agent_for(model, prompt, run_mode), prompt, model, mode=run_mode, trace=trace)
+                        row["repeat"] = _rep
+                        row["suite"] = resolved_suite
+                        row["trace"] = list(trace_events)
+                        done += 1
+                        with _lock:
+                            results.append(row)
+                            job["results"] = results
+                            job["done"] = done
+                            job["progress_pct"] = round(done / total_runs * 100, 1) if total_runs else 100.0
+                            model_rows = [r for r in results if r["model"] == model]
+                            job["summary"][model] = {**_aggregate(model_rows), "rows": model_rows}
+                            mode_rows = [r for r in results if r["model"] == model and r.get("mode") == run_mode]
+                            job.setdefault("summary_by_mode", {})[f"{run_mode}::{model}"] = _aggregate(mode_rows)
+                            job["current_prompt"] = ""
+                        completed_keys.add((model, run_mode, prompt["id"], _rep))
+                        # Durability: one row line + one compact checkpoint per row.
+                        _append_row(job_id, row)
+                        _persist_checkpoint(job_id)
+                _release_model(model)
     except Exception as exc:  # noqa: BLE001 — record and still save evidence
         with _lock:
             job["error"] = str(exc)
@@ -551,11 +596,16 @@ def run_benchmark_job(job_id: str, models: list[str], prompt_ids: list[str] | No
 
 def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | None = None,
                     repeats: int = 1, mode: str = "baseline", suite: str | None = None,
-                    custom_questions: Optional[list[str]] = None) -> dict:
-    """Validate inputs, create a job, and launch it in a daemon thread."""
+                    custom_questions: Optional[list[str]] = None,
+                    modes: Optional[list[str]] = None) -> dict:
+    """Validate inputs, create a job, and launch it in a daemon thread.
+
+    Pass ``modes`` for one full experiment across several prompt strategies.
+    """
     import uuid
 
     mode = mode if mode in VALID_MODES else "baseline"
+    mode_list = [m for m in (modes or [mode]) if m in VALID_MODES] or ["baseline"]
     suite_prompts, resolved_suite = _resolve_suite_prompts(suite, custom_questions)
     selected = models or list_model_names()
     job_id = uuid.uuid4().hex[:12]
@@ -569,7 +619,8 @@ def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | Non
         _jobs[job_id] = {
             "id": job_id,
             "status": "queued",
-            "mode": mode,
+            "mode": mode_list[0] if len(mode_list) == 1 else "full",
+            "modes": mode_list,
             "suite": resolved_suite,
             "custom_questions": custom_questions or [],
             "models": selected,
@@ -589,7 +640,11 @@ def start_benchmark(models: list[str] | None = None, prompt_ids: list[str] | Non
         }
         _cancel_events[job_id] = threading.Event()
     _persist_checkpoint(job_id)
-    t = threading.Thread(target=run_benchmark_job, args=(job_id, selected, prompt_ids, max(1, repeats), mode, resolved_suite, custom_questions), daemon=True)
+    t = threading.Thread(
+        target=run_benchmark_job,
+        args=(job_id, selected, prompt_ids, max(1, repeats), mode, resolved_suite, custom_questions, mode_list),
+        daemon=True,
+    )
     t.start()
     return _jobs[job_id]
 
@@ -606,6 +661,42 @@ def cancel_benchmark(job_id: str) -> dict | None:
     if event is not None:
         event.set()
     return job
+
+
+def resume_benchmark(job_id: str) -> dict | None:
+    """Continue an interrupted/failed/cancelled job from its saved rows.
+
+    Already-recorded (model, mode, case, repeat) rows are skipped, so evidence
+    is never duplicated. Failed rows remain in the evidence file; start a new
+    run to retry them.
+    """
+    with _lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            return None
+        if job.get("status") not in ("interrupted", "cancelled", "failed"):
+            raise RuntimeError(f"Job {job_id} is {job.get('status')}; only interrupted, cancelled or failed jobs can resume.")
+        active = next((j for j in _jobs.values() if j.get("status") in ("queued", "running")), None)
+        if active is not None:
+            raise RuntimeError(f"Benchmark {active['id']} is already running. Wait for it to finish or cancel it first.")
+        models = job.get("models") or []
+        prompt_ids = job.get("prompt_ids") or None
+        repeats = int(job.get("repeats") or 1)
+        suite = job.get("suite")
+        custom = job.get("custom_questions") or None
+        modes = job.get("modes") or ([job["mode"]] if job.get("mode") in VALID_MODES else ["baseline"])
+        mode = modes[0]
+        job["status"] = "queued"
+        job["cancel_requested"] = False
+        _cancel_events[job_id] = threading.Event()
+    _persist_checkpoint(job_id)
+    thread = threading.Thread(
+        target=run_benchmark_job,
+        args=(job_id, models, prompt_ids, repeats, mode, suite, custom, modes, True),
+        daemon=True,
+    )
+    thread.start()
+    return _jobs[job_id]
 
 
 def list_jobs(limit: int = 20) -> list[dict]:
@@ -641,7 +732,7 @@ def latest_saved_result() -> dict | None:
         return None
 
 
-__all__ = ["start_benchmark", "cancel_benchmark", "list_jobs", "get_job", "latest_saved_result", "run_single", "_aggregate", "_percentile", "_estimate_tokens", "_score_tools"]
+__all__ = ["start_benchmark", "cancel_benchmark", "resume_benchmark", "list_jobs", "get_job", "latest_saved_result", "run_single", "_aggregate", "_percentile", "_estimate_tokens", "_score_tools"]
 
 # Restore recent jobs once at import so a restarted server still shows them.
 _restore_jobs()

@@ -1,9 +1,27 @@
 import React from 'react';
 import { api, money, number } from '../api';
-import { ViewHead, Panel, DataTable, StatusBadge, Loading, ErrorState, FooterNote } from '../components/Primitives.jsx';
+import { DataTable, FooterNote, Loading, ErrorState } from '../components/Primitives.jsx';
+import Icon from '../components/Icon.jsx';
+import {
+  PageHeader,
+  MetricGrid,
+  MetricCard,
+  Section,
+  FilterBar,
+  SearchInput,
+  StatusPill,
+  Tag,
+  MiniBar,
+  KeyValue,
+  Alert,
+} from '../components/UI.jsx';
+
+const URGENCY_TONE = { CRITICAL: 'danger', HIGH: 'warn', MEDIUM: 'info', LOW: 'ok' };
 
 export default function Reorder({ mode, onSelectProduct }) {
   const [onlyNeeded, setOnlyNeeded] = React.useState(true);
+  const [search, setSearch] = React.useState('');
+  const [urgency, setUrgency] = React.useState('');
   const [state, setState] = React.useState({ loading: true, error: null, items: [] });
   const [whatIfForm, setWhatIfForm] = React.useState({ sku: '', daily_sales: 10, planning_days: 30 });
   const [whatIfState, setWhatIfState] = React.useState({ busy: false, error: null, result: null });
@@ -24,6 +42,14 @@ export default function Reorder({ mode, onSelectProduct }) {
     acc[r.urgency] = (acc[r.urgency] || 0) + 1;
     return acc;
   }, {}), [items]);
+  const orderUnits = items.reduce((sum, r) => sum + (r.recommended_reorder_qty || 0), 0);
+  const orderValue = items.reduce((sum, r) => sum + (r.recommended_reorder_qty || 0) * (r.price || 0), 0);
+
+  const rows = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((r) => (!urgency || r.urgency === urgency)
+      && (!q || [r.sku, r.name, r.category].some((v) => String(v || '').toLowerCase().includes(q))));
+  }, [items, search, urgency]);
 
   const runWhatIf = async (e) => {
     e.preventDefault();
@@ -42,12 +68,70 @@ export default function Reorder({ mode, onSelectProduct }) {
     }
   };
 
+  const columns = [
+    {
+      key: 'name',
+      label: 'Product',
+      render: (r) => (
+        <>
+          <div className="cell-name">{r.name}</div>
+          <div className="cell-sub">{r.sku} · {r.category}</div>
+        </>
+      ),
+    },
+    {
+      key: 'urgency',
+      label: 'Urgency',
+      render: (r) => (
+        <StatusPill tone={URGENCY_TONE[r.urgency] || 'neutral'}>{r.urgency}</StatusPill>
+      ),
+    },
+    {
+      key: 'current_stock',
+      label: 'On hand',
+      num: true,
+      render: (r) => (
+        <div className="stock-inline">
+          <span className="mono">{number(r.current_stock)}</span>
+          <MiniBar
+            value={r.current_stock}
+            max={Math.max(1, r.reorder_point, r.current_stock)}
+            tone={r.current_stock === 0 ? 'danger' : 'warn'}
+          />
+        </div>
+      ),
+    },
+    { key: 'reorder_point', label: 'Reorder point', num: true, render: (r) => number(r.reorder_point) },
+    { key: 'safety_stock', label: 'Safety stock', num: true, render: (r) => number(r.safety_stock) },
+    {
+      key: 'forecasted_demand',
+      label: `Forecast ${items[0]?.forecast_horizon_days ?? 7}d`,
+      num: true,
+      render: (r) => number(r.forecasted_demand),
+    },
+    {
+      key: 'recommended_reorder_qty',
+      label: 'Order qty',
+      num: true,
+      render: (r) => <strong className="order-qty">{number(r.recommended_reorder_qty)}</strong>,
+    },
+    {
+      key: 'reason',
+      label: 'Calculation',
+      render: (r) => <span className="cell-clip cell-sub" title={r.reason}>{r.reason}</span>,
+      sortable: false,
+    },
+  ];
+
+  const result = whatIfState.result;
+
   return (
-    <div className="view">
-      <ViewHead
-        title="Reorder advice"
+    <div className="view premium reorder-view">
+      <PageHeader
+        eyebrow="Analytics · Replenishment"
+        title="Reorder intelligence"
         subtitle="Reorder point, safety stock, and recommended quantities from the validated replenishment engine."
-        meta={`${items.length} recommendation${items.length === 1 ? '' : 's'}`}
+        meta={`${items.length} recommendation${items.length === 1 ? '' : 's'} in the current queue`}
         actions={
           <label className="checkbox">
             <input type="checkbox" checked={onlyNeeded} onChange={(e) => setOnlyNeeded(e.target.checked)} />
@@ -66,52 +150,51 @@ export default function Reorder({ mode, onSelectProduct }) {
 
       {!loading && !error && (
         <>
-          <div className="grid stats">
-            <div className="stat-card">
-              <div className="stat-label">Critical</div>
-              <div className="stat-value" style={{ color: 'var(--danger)' }}>{counts.CRITICAL || 0}</div>
-              <div className="stat-hint">Zero units available</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">High</div>
-              <div className="stat-value" style={{ color: 'var(--warn)' }}>{counts.HIGH || 0}</div>
-              <div className="stat-hint">Below minimum threshold</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">Medium</div>
-              <div className="stat-value">{counts.MEDIUM || 0}</div>
-              <div className="stat-hint">At or under reorder point</div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">Units to order</div>
-              <div className="stat-value">{number(items.reduce((s, r) => s + (r.recommended_reorder_qty || 0), 0))}</div>
-              <div className="stat-hint">Recommended total</div>
-            </div>
-          </div>
+          <MetricGrid>
+            <MetricCard label="Critical" value={number(counts.CRITICAL || 0)} hint="Zero units available" icon="alert" tone="danger" />
+            <MetricCard label="High" value={number(counts.HIGH || 0)} hint="Below minimum threshold" icon="lowstock" tone="warn" />
+            <MetricCard label="Medium" value={number(counts.MEDIUM || 0)} hint="At or under reorder point" icon="info" tone="info" />
+            <MetricCard label="Units to order" value={number(orderUnits)} hint="Recommended total" icon="reorder" />
+            <MetricCard label="Order value" value={money(orderValue)} hint="At selling price" icon="sales" tone="ok" />
+          </MetricGrid>
 
-          <Panel title="What-if analysis" note="Hypothetical demand vs current stock · read-only, nothing is changed">
-            <form className="settings-form-row" style={{ marginTop: 0 }} onSubmit={runWhatIf}>
+          <Section
+            title="What-if analysis"
+            note="Hypothetical demand vs current stock · read-only, nothing is changed"
+            icon="benchmark"
+          >
+            <form className="whatif-form" onSubmit={runWhatIf}>
               <label className="field">
                 <span className="field-label">Product</span>
                 <input
-                  className="input" placeholder="SKU or name (e.g. SKU-0001)"
-                  value={whatIfForm.sku} aria-label="Product SKU or name"
+                  className="input"
+                  placeholder="SKU or name (e.g. SKU-0001)"
+                  value={whatIfForm.sku}
+                  aria-label="Product SKU or name"
                   onChange={(e) => setWhatIfForm((f) => ({ ...f, sku: e.target.value }))}
                 />
               </label>
               <label className="field">
                 <span className="field-label">Daily sales (units)</span>
                 <input
-                  className="input" type="number" min="0" step="0.5"
-                  value={whatIfForm.daily_sales} aria-label="Hypothetical daily sales"
+                  className="input"
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  value={whatIfForm.daily_sales}
+                  aria-label="Hypothetical daily sales"
                   onChange={(e) => setWhatIfForm((f) => ({ ...f, daily_sales: e.target.value }))}
                 />
               </label>
               <label className="field">
                 <span className="field-label">Planning period (days)</span>
                 <input
-                  className="input" type="number" min="1" max="3650"
-                  value={whatIfForm.planning_days} aria-label="Planning period in days"
+                  className="input"
+                  type="number"
+                  min="1"
+                  max="3650"
+                  value={whatIfForm.planning_days}
+                  aria-label="Planning period in days"
                   onChange={(e) => setWhatIfForm((f) => ({ ...f, planning_days: e.target.value }))}
                 />
               </label>
@@ -121,78 +204,67 @@ export default function Reorder({ mode, onSelectProduct }) {
             </form>
 
             {whatIfState.error && (
-              <div className="banner" style={{ marginTop: 12 }}><div>{whatIfState.error}</div></div>
+              <Alert
+                className="whatif-error"
+                variant="critical"
+                compact
+                title="Simulation could not be completed"
+                description={whatIfState.error}
+              />
             )}
 
-            {whatIfState.result && (
-              <>
-                <div className="kv-grid" style={{ marginTop: 14 }}>
-                  {[
-                    ['Product', `${whatIfState.result.name} (${whatIfState.result.sku})`],
-                    ['On hand', number(whatIfState.result.current_stock)],
-                    ['Expected demand', number(whatIfState.result.expected_demand)],
-                    ['Safety stock', number(whatIfState.result.safety_stock)],
-                    ['Coverage', whatIfState.result.coverage_days == null ? '—' : `${whatIfState.result.coverage_days} days`],
-                    ['Projected stock', number(whatIfState.result.projected_stock_after)],
-                    ['Urgency', (
-                      <StatusBadge
-                        status={whatIfState.result.urgency === 'LOW' ? 'ok' : whatIfState.result.urgency.toLowerCase()}
-                        label={whatIfState.result.urgency}
-                      />
-                    )],
-                    ['Recommended order', number(whatIfState.result.recommended_reorder_qty)],
-                  ].map(([key, value]) => (
-                    <div className="kv-item" key={key}>
-                      <div className="kv-key">{key}</div>
-                      <div className="kv-val">{value}</div>
-                    </div>
-                  ))}
+            {result && (
+              <div className="whatif-result">
+                <div className="whatif-result-head">
+                  <div>
+                    <div className="whatif-title">{result.name}</div>
+                    <div className="cell-sub">{result.sku} · {result.category}</div>
+                  </div>
+                  <StatusPill tone={URGENCY_TONE[result.urgency] || 'neutral'}>{result.urgency}</StatusPill>
                 </div>
-                <p className="subtle" style={{ marginTop: 10 }}>{whatIfState.result.explanation}</p>
-              </>
+                <KeyValue
+                  columns={4}
+                  items={[
+                    ['On hand', number(result.current_stock)],
+                    ['Expected demand', number(result.expected_demand)],
+                    ['Safety stock', number(result.safety_stock)],
+                    ['Coverage', result.coverage_days == null ? '—' : `${result.coverage_days} days`],
+                    ['Projected stock', number(result.projected_stock_after)],
+                    ['Target stock', number(result.target_stock)],
+                    ['Stockout risk', result.stockout_risk ? 'Yes' : 'No'],
+                    ['Recommended order', number(result.recommended_reorder_qty)],
+                  ]}
+                />
+                <p className="whatif-explanation">{result.explanation}</p>
+              </div>
             )}
-          </Panel>
+          </Section>
 
-          <Panel title="Recommendations" note="Most urgent first" flush>
+          <Section
+            title="Recommendations"
+            note="Most urgent first · click a row for product details"
+            icon="reorder"
+            flush
+          >
+            <FilterBar>
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Search recommendations…"
+                label="Search recommendations"
+              />
+              <select className="select" value={urgency} onChange={(e) => setUrgency(e.target.value)} aria-label="Filter by urgency">
+                <option value="">All urgency levels</option>
+                <option value="CRITICAL">Critical</option>
+                <option value="HIGH">High</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="LOW">Low</option>
+              </select>
+              {urgency && <Tag tone="teal">{rows.length} shown</Tag>}
+            </FilterBar>
             <DataTable
-              columns={[
-                { key: 'sku', label: 'SKU', render: (r) => <span className="code">{r.sku}</span> },
-                {
-                  key: 'name',
-                  label: 'Product',
-                  render: (r) => (
-                    <>
-                      <div className="cell-name">{r.name}</div>
-                      <div className="cell-sub">{r.category}</div>
-                    </>
-                  ),
-                },
-                {
-                  key: 'urgency',
-                  label: 'Urgency',
-                  render: (r) => (
-                    <StatusBadge
-                      status={r.urgency === 'LOW' ? 'ok' : r.urgency.toLowerCase()}
-                      label={r.urgency}
-                    />
-                  ),
-                },
-                { key: 'current_stock', label: 'On hand', num: true, render: (r) => number(r.current_stock) },
-                { key: 'reorder_point', label: 'Reorder point', num: true, render: (r) => r.reorder_point },
-                { key: 'safety_stock', label: 'Safety stock', num: true, render: (r) => r.safety_stock },
-                { key: 'forecasted_demand', label: `Forecast ${items[0]?.forecast_horizon_days ?? 7}d`, num: true, render: (r) => number(r.forecasted_demand) },
-                {
-                  key: 'recommended_reorder_qty', label: 'Order qty', num: true,
-                  render: (r) => <strong>{number(r.recommended_reorder_qty)}</strong>,
-                },
-                {
-                  key: 'reason',
-                  label: 'Calculation',
-                  render: (r) => <span className="cell-clip cell-sub" title={r.reason}>{r.reason}</span>,
-                  sortable: false,
-                },
-              ]}
-              rows={items}
+              columns={columns}
+              rows={rows}
               rowKey={(r) => r.sku}
               onRowClick={(r) => onSelectProduct?.({
                 ...r,
@@ -201,7 +273,8 @@ export default function Reorder({ mode, onSelectProduct }) {
               })}
               emptyText={onlyNeeded ? 'No products currently need a reorder.' : 'No recommendations available.'}
             />
-          </Panel>
+          </Section>
+
           <FooterNote>
             Safety stock = multiplier × daily demand std-dev × √lead time. Recommended quantity covers the forecast horizon
             plus safety stock minus current inventory, bounded by configured min/max order sizes.

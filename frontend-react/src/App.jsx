@@ -1,5 +1,5 @@
 import React from 'react';
-import { loadDashboard } from './api';
+import { api, loadDashboard } from './api';
 import Icon from './components/Icon.jsx';
 import { Loading, ErrorState, Modal } from './components/Primitives.jsx';
 import ProductModal from './components/ProductModal.jsx';
@@ -19,18 +19,22 @@ const Benchmark = React.lazy(() => import('./views/Benchmark.jsx'));
 const Settings = React.lazy(() => import('./views/Settings.jsx'));
 
 const NAV = [
-  { key: 'overview', label: 'Dashboard', icon: 'dashboard', title: 'Inventory overview' },
-  { key: 'products', label: 'Products', icon: 'products', title: 'Products' },
-  { key: 'import', label: 'Import CSV', icon: 'upload', title: 'Import products & sales' },
-  { key: 'lowstock', label: 'Low Stock', icon: 'lowstock', title: 'Low stock' },
-  { key: 'outofstock', label: 'Out of Stock', icon: 'outofstock', title: 'Out of stock' },
-  { key: 'topsellers', label: 'Top Sellers', icon: 'topsellers', title: 'Top sellers' },
-  { key: 'sales', label: 'Sales Summary', icon: 'sales', title: 'Sales analysis' },
-  { key: 'reorder', label: 'Reorder Advice', icon: 'reorder', title: 'Reorder advice' },
-  { key: 'chat', label: 'Chat', icon: 'chat', title: 'Arzo · Inventory assistant' },
-  { key: 'benchmark', label: 'Benchmarking', icon: 'benchmark', title: 'Benchmarking' },
-  { key: 'settings', label: 'Settings', icon: 'settings', title: 'Settings' },
+  { key: 'overview', label: 'Dashboard', icon: 'dashboard', title: 'Inventory overview', group: 'Overview' },
+  { key: 'products', label: 'Products', icon: 'products', title: 'Products', group: 'Operations' },
+  { key: 'import', label: 'Import CSV', icon: 'upload', title: 'Import products & sales', group: 'Operations' },
+  { key: 'lowstock', label: 'Low Stock', icon: 'lowstock', title: 'Low stock', group: 'Operations' },
+  { key: 'outofstock', label: 'Out of Stock', icon: 'outofstock', title: 'Out of stock', group: 'Operations' },
+  { key: 'topsellers', label: 'Top Sellers', icon: 'topsellers', title: 'Top sellers', group: 'Analytics' },
+  { key: 'sales', label: 'Sales Summary', icon: 'sales', title: 'Sales analysis', group: 'Analytics' },
+  { key: 'reorder', label: 'Reorder Advice', icon: 'reorder', title: 'Reorder advice', group: 'Analytics' },
+  { key: 'chat', label: 'Chat', icon: 'chat', title: 'Arzo · Inventory assistant', group: 'Intelligence' },
+  { key: 'benchmark', label: 'Benchmarking', icon: 'benchmark', title: 'Benchmarking', group: 'Intelligence' },
+  { key: 'settings', label: 'Settings', icon: 'settings', title: 'Settings', group: 'System' },
 ];
+
+const NAV_GROUPS = ['Overview', 'Operations', 'Analytics', 'Intelligence', 'System'];
+
+const MODE_LABEL = { live: 'Live', snapshot: 'Snapshot', loading: 'Connecting', empty: 'Offline', offline: 'Offline' };
 
 export default function App() {
   const [view, setView] = React.useState('overview');
@@ -41,6 +45,11 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [selectedProduct, setSelectedProduct] = React.useState(null);
   const [reloadKey, setReloadKey] = React.useState(0);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [lastLoadedAt, setLastLoadedAt] = React.useState(null);
+  const [refreshError, setRefreshError] = React.useState(null);
+  const lastLoadRef = React.useRef(0);
+  const refreshingRef = React.useRef(false);
 
   const load = React.useCallback(() => {
     let cancelled = false;
@@ -50,15 +59,57 @@ export default function App() {
       setData(result.payload);
       setMode(result.mode);
       setError(result.error);
+      setRefreshError(null);
+      setLastLoadedAt(new Date());
+      lastLoadRef.current = Date.now();
     });
     return () => { cancelled = true; };
   }, []);
 
   React.useEffect(load, [load, reloadKey]);
 
+  const refresh = React.useCallback(async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    try {
+      const payload = await api.dashboard();
+      if (!payload?.products?.length) {
+        throw new Error('The backend returned an empty dashboard payload.');
+      }
+      setData(payload);
+      setMode('live');
+      setError(null);
+      setRefreshError(null);
+      setLastLoadedAt(new Date());
+      lastLoadRef.current = Date.now();
+    } catch (err) {
+      setRefreshError(err?.message || 'Could not refresh dashboard data.');
+    } finally {
+      refreshingRef.current = false;
+      setRefreshing(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (view !== 'overview' || mode !== 'live') return undefined;
+    const tick = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    if (Date.now() - lastLoadRef.current > 30000) refresh();
+    const timer = window.setInterval(tick, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastLoadRef.current > 30000) refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [view, mode, refresh]);
+
   const current = NAV.find((n) => n.key === view) || NAV[0];
   const isChat = view === 'chat';
-  const model = data?.config?.LLM_MODEL || '';
 
   const select = (key) => {
     setView(key);
@@ -72,18 +123,50 @@ export default function App() {
     if (!data) return error ? <ErrorState message={error} onRetry={() => setReloadKey((k) => k + 1)} /> : <Loading />;
 
     switch (view) {
-      case 'overview': return <Overview data={data} mode={mode} onSelectProduct={setSelectedProduct} />;
-      case 'products': return <Products data={data} onSelectProduct={setSelectedProduct} />;
+      case 'overview':
+        return (
+          <Overview
+            data={data}
+            mode={mode}
+            onSelectProduct={setSelectedProduct}
+            onNavigate={select}
+            refreshing={refreshing}
+            onRefresh={refresh}
+            lastLoadedAt={lastLoadedAt}
+            refreshError={refreshError}
+          />
+        );
+      case 'products':
+        return (
+          <Products
+            data={data}
+            onSelectProduct={setSelectedProduct}
+            onNavigate={select}
+            onChanged={() => setReloadKey((k) => k + 1)}
+          />
+        );
       case 'import':
-        return <ImportView mode={mode} onImported={() => setReloadKey((k) => k + 1)} />;
-      case 'lowstock': return <LowStock data={data} onSelectProduct={setSelectedProduct} />;
-      case 'outofstock': return <OutOfStock data={data} onSelectProduct={setSelectedProduct} />;
-      case 'topsellers': return <TopSellers data={data} />;
+        return <ImportView mode={mode} onImported={() => setReloadKey((k) => k + 1)} onNavigate={select} />;
+      case 'lowstock': return <LowStock data={data} onSelectProduct={setSelectedProduct} onNavigate={select} />;
+      case 'outofstock': return <OutOfStock data={data} onSelectProduct={setSelectedProduct} onNavigate={select} />;
+      case 'topsellers': return <TopSellers data={data} onSelectProduct={setSelectedProduct} />;
       case 'sales': return <Sales mode={mode} />;
       case 'reorder': return <Reorder mode={mode} onSelectProduct={setSelectedProduct} />;
       case 'settings':
         return <Settings data={data} mode={mode} onReload={() => setReloadKey((k) => k + 1)} />;
-      default: return <Overview data={data} mode={mode} onSelectProduct={setSelectedProduct} />;
+      default:
+        return (
+          <Overview
+            data={data}
+            mode={mode}
+            onSelectProduct={setSelectedProduct}
+            onNavigate={select}
+            refreshing={refreshing}
+            onRefresh={refresh}
+            lastLoadedAt={lastLoadedAt}
+            refreshError={refreshError}
+          />
+        );
     }
   };
 
@@ -101,35 +184,60 @@ export default function App() {
         >
           <Icon name="chevronLeft" />
         </button>
+
         <div className="brand">
-          <Icon name="products" className="brand-icon" size={26} />
+          <span className="brand-mark"><Icon name="products" size={20} /></span>
           <div className="brand-text">
             <div className="brand-name">InventraAI</div>
-            <div className="brand-sub">Inventory agent</div>
+            <div className="brand-sub">Inventory intelligence</div>
           </div>
         </div>
 
-        <div className="nav-section-title">Workspace</div>
-        <nav className="nav" aria-label="Main navigation">
-          {NAV.map((item) => (
-            <button
-              key={item.key}
-              className={`nav-item ${view === item.key ? 'active' : ''}`}
-              onClick={() => select(item.key)}
-              title={collapsed ? item.label : undefined}
-              aria-current={view === item.key ? 'page' : undefined}
-            >
-              <Icon name={item.icon} />
-              <span className="nav-label">{item.label}</span>
-            </button>
+        <div className="nav-groups">
+          {NAV_GROUPS.map((group) => (
+            <div className="nav-group" key={group}>
+              <div className="nav-section-title">{group}</div>
+              <nav className="nav" aria-label={`${group} navigation`}>
+                {NAV.filter((item) => item.group === group).map((item) => (
+                  <button
+                    key={item.key}
+                    className={`nav-item ${view === item.key ? 'active' : ''}`}
+                    onClick={() => select(item.key)}
+                    title={collapsed ? item.label : undefined}
+                    aria-current={view === item.key ? 'page' : undefined}
+                  >
+                    <Icon name={item.icon} />
+                    <span className="nav-label">{item.label}</span>
+                  </button>
+                ))}
+              </nav>
+            </div>
           ))}
-        </nav>
+        </div>
+
+        <div className="sidebar-user" title="Signed in as Arzoo">
+          <span className="sidebar-avatar">A</span>
+          <span className="sidebar-user-copy">
+            <span className="sidebar-user-name">Arzoo</span>
+            <span className="sidebar-user-role">Owner</span>
+          </span>
+        </div>
 
         <div className="sidebar-footer">
+          <div className="sidebar-project">AI Inventory Management Agent for E-commerce</div>
           <div>Local SQLite data</div>
-          <div>{data?.generated_at ? `Generated ${data.generated_at}` : 'Loading…'}</div>
+          <div>{data?.generated_at ? `Snapshot ${data.generated_at}` : 'Connecting…'}</div>
         </div>
       </aside>
+
+      {mobileOpen && (
+        <button
+          type="button"
+          className="sidebar-backdrop"
+          aria-label="Close navigation"
+          onClick={() => setMobileOpen(false)}
+        />
+      )}
 
       <main className="main" id="main-content" tabIndex={-1}>
         <header className="topbar">
@@ -141,13 +249,31 @@ export default function App() {
             >
               <Icon name="menu" />
             </button>
-            <h1 className="topbar-title">{current.title}</h1>
-            <span className="topbar-sub">{current.label}</span>
+            <div style={{ minWidth: 0 }}>
+              <div className="topbar-breadcrumb">
+                <span>Workspace</span>
+                <span className="sep">/</span>
+                <span>{current.label}</span>
+              </div>
+              <h1 className="topbar-title">{current.title}</h1>
+            </div>
           </div>
           <div className="topbar-right">
-            {model && <span className="badge" title="Configured model">{model}</span>}
-            <span className={`badge ${mode}`}>
-              <span className="dot" /> {mode === 'live' ? 'Live' : mode === 'snapshot' ? 'Snapshot' : mode === 'loading' ? 'Connecting' : 'Offline'}
+            {refreshError ? (
+              <span className="badge snapshot mode-badge" title={refreshError}>
+                <span className="dot" /> Data may be stale
+              </span>
+            ) : mode !== 'live' && mode !== 'loading' ? (
+              <span className={`badge ${mode} mode-badge`}>
+                <span className="dot" /> {MODE_LABEL[mode] || mode}
+              </span>
+            ) : null}
+            <span className="user-chip" title="Signed in as Arzoo">
+              <span className="user-chip-avatar">A</span>
+              <span className="user-chip-copy">
+                <span className="user-chip-name">Arzoo</span>
+                <span className="user-chip-role">Owner</span>
+              </span>
             </span>
           </div>
         </header>

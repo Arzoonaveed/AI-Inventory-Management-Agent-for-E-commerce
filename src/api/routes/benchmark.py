@@ -18,9 +18,10 @@ from src.agent.graph import VALID_MODES
 from src.benchmark.clef import run_clef_decision
 from src.benchmark.dataset import BENCHMARK_PROMPTS, BENCHMARK_SUITES, DEFAULT_SUITE
 from src.benchmark.export import build_markdown, build_xlsx
-from src.benchmark.runner import cancel_benchmark, get_job, latest_saved_result, list_jobs, start_benchmark
+from src.benchmark.runner import cancel_benchmark, get_job, latest_saved_result, list_jobs, resume_benchmark, start_benchmark
 from src.config import BENCHMARK_REPEATS, LLM_BASE_URL, LLM_BENCHMARK_MODELS, LLM_MODEL, LLM_PROVIDER, build_run_metadata
 from src.services.llm_settings_service import list_model_names, resolve_model
+from src.services.model_registry import registry_models
 
 router = APIRouter(prefix="/api", tags=["benchmark"])
 
@@ -39,6 +40,7 @@ def benchmark_config() -> BenchmarkConfig:
     }
     return BenchmarkConfig(
         models=list_model_names(),
+        model_metadata=registry_models(),
         default_model=resolve_model()["model"],
         provider=LLM_PROVIDER,
         base_url=LLM_BASE_URL,
@@ -57,7 +59,15 @@ def run_benchmark(payload: BenchmarkRunRequest) -> dict:
     if not selected:
         raise HTTPException(status_code=400, detail="Select at least one model (check .env LLM_BENCHMARK_MODELS).")
     try:
-        job = start_benchmark(models=selected, prompt_ids=payload.prompt_ids, repeats=payload.repeats, mode=payload.mode, suite=payload.suite, custom_questions=payload.custom_questions)
+        job = start_benchmark(
+            models=selected,
+            prompt_ids=payload.prompt_ids,
+            repeats=payload.repeats,
+            mode=payload.mode,
+            suite=payload.suite,
+            custom_questions=payload.custom_questions,
+            modes=payload.modes,
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"job_id": job["id"], "status": job["status"], "models": selected, "mode": job["mode"], "total": "computed on first poll"}
@@ -84,6 +94,18 @@ def benchmark_cancel(job_id: str) -> dict:
     if job is None:
         raise HTTPException(status_code=404, detail="Benchmark job not found.")
     return {"job_id": job_id, "status": job.get("status"), "cancel_requested": bool(job.get("cancel_requested"))}
+
+
+@router.post("/benchmark/jobs/{job_id}/resume")
+def benchmark_resume(job_id: str) -> dict:
+    """Continue an interrupted job from its saved rows (no duplicate evidence)."""
+    try:
+        job = resume_benchmark(job_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if job is None:
+        raise HTTPException(status_code=404, detail="Benchmark job not found.")
+    return {"job_id": job_id, "status": job.get("status"), "done": job.get("done", 0), "total": job.get("total", 0)}
 
 
 @router.get("/benchmark/results/latest")

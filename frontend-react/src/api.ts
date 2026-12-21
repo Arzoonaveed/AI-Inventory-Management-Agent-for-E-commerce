@@ -25,6 +25,123 @@ export type ChatResult = {
   steps?: number;
   latency_ms?: number;
   model?: string;
+  provider?: string;
+  usage?: Record<string, number | null>;
+  conversation_id?: string | null;
+  request_id?: string | null;
+  persisted?: boolean;
+  persistence_error?: string;
+};
+
+export type ChatPayload = {
+  message: string;
+  history: ChatTurn[];
+  model?: string;
+  conversation_id?: string;
+  request_id?: string;
+};
+
+export type RegistryModel = {
+  model_name: string;
+  provider: string;
+  base_url: string;
+  is_local: boolean;
+  source: string;
+  model_id: number | null;
+  label: string;
+  parameter_count_billions: number | null;
+  parameter_size_text: string;
+  parameter_size_source: string;
+  parameter_size_verified: boolean;
+  academic_eligibility: 'eligible' | 'ineligible' | 'unverified';
+  academic_limit_b: number;
+};
+
+export type ModelRegistryResponse = {
+  models: RegistryModel[];
+  default: RegistryModel;
+  env_fallback: {
+    provider: string;
+    model: string;
+    base_url: string;
+    has_api_key: boolean;
+    benchmark_models: string[];
+  };
+  academic_limit_b: number;
+};
+
+export type ChatCompareResult = {
+  model: string;
+  provider: string;
+  status: 'success' | 'error' | string;
+  answer: string;
+  tools: string[];
+  charts: ChartSpec[];
+  steps: number;
+  latency_ms: number;
+  usage: Record<string, number | null>;
+  error: string;
+  persisted: boolean;
+};
+
+export type ChatCompareResponse = {
+  question: string;
+  execution: 'sequential' | 'parallel';
+  conversation_id?: string | null;
+  request_id?: string | null;
+  results: ChatCompareResult[];
+};
+
+export type ChatHistorySummary = {
+  conversation_id: string;
+  title: string;
+  mode: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+  models: string[];
+};
+
+export type ChatHistoryMessage = {
+  message_id: number;
+  conversation_id: string;
+  request_id: string;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  model?: string | null;
+  provider?: string | null;
+  status: string;
+  latency_ms?: number | null;
+  steps?: number | null;
+  tools: string[];
+  charts: ChartSpec[];
+  tokens_in?: number | null;
+  tokens_out?: number | null;
+  tokens_total?: number | null;
+  token_source: string;
+  cost_usd?: number | null;
+  error?: string | null;
+  created_at: string;
+};
+
+export type ChatHistoryConversation = {
+  conversation_id: string;
+  title: string;
+  mode: string;
+  created_at: string;
+  updated_at: string;
+  messages: ChatHistoryMessage[];
+};
+
+export type ProductPayload = {
+  sku: string;
+  name: string;
+  category: string;
+  price: number;
+  cost: number;
+  min_stock_threshold: number;
+  supplier: string;
+  current_stock: number;
 };
 
 export type BenchmarkPrompt = {
@@ -44,6 +161,7 @@ export type BenchmarkSuite = {
 
 export type BenchmarkConfig = {
   models: string[];
+  model_metadata?: RegistryModel[];
   default_model: string;
   provider: string;
   base_url: string;
@@ -60,6 +178,7 @@ export type BenchmarkRunPayload = {
   prompt_ids: string[];
   suite?: string;
   mode?: string;
+  modes?: string[];
   repeats?: number;
   custom_questions?: string[];
 };
@@ -126,6 +245,10 @@ export type StreamEvent = {
   steps?: number;
   latency_ms?: number;
   model?: string;
+  provider?: string;
+  usage?: Record<string, number | null>;
+  conversation_id?: string | null;
+  request_id?: string | null;
 };
 
 export type LlmModel = {
@@ -239,45 +362,90 @@ async function request<T = unknown>(
 async function streamRequest(
   path: string,
   body: unknown,
-  { signal, onEvent }: { signal?: AbortSignal; onEvent?: (event: StreamEvent) => void } = {},
-): Promise<void> {
-  const response = await fetch(`${BASE}${path}`, {
-    method: 'POST',
+  {
     signal,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok || !response.body) {
-    let detail = `HTTP ${response.status}`;
-    try {
-      const payload = await response.json();
-      if (payload?.detail) {
-        detail = typeof payload.detail === 'string' ? payload.detail : JSON.stringify(payload.detail);
-      }
-    } catch {
-      /* keep the status text */
-    }
-    throw new Error(detail);
+    onEvent,
+    timeoutMs = 900000,
+    idleTimeoutMs = 90000,
+  }: {
+    signal?: AbortSignal;
+    onEvent?: (event: StreamEvent) => void;
+    timeoutMs?: number;
+    idleTimeoutMs?: number;
+  } = {},
+): Promise<void> {
+  const controller = new AbortController();
+  let abortReason = '';
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      abortReason = 'idle';
+      controller.abort();
+    }, idleTimeoutMs);
+  };
+  const maxTimer = setTimeout(() => {
+    abortReason = 'max';
+    controller.abort();
+  }, timeoutMs);
+  armIdle();
+  const onOuterAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onOuterAbort, { once: true });
   }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let idx: number;
-    while ((idx = buffer.indexOf('\n\n')) >= 0) {
-      const block = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
-      const line = block.split('\n').find((l) => l.startsWith('data:'));
-      if (!line) continue;
+  try {
+    const response = await fetch(`${BASE}${path}`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok || !response.body) {
+      let detail = `HTTP ${response.status}`;
       try {
-        onEvent?.(JSON.parse(line.slice(5).trim()) as StreamEvent);
+        const payload = await response.json();
+        if (payload?.detail) {
+          detail = typeof payload.detail === 'string' ? payload.detail : JSON.stringify(payload.detail);
+        }
       } catch {
-        /* skip malformed frames */
+        /* keep the status text */
+      }
+      throw new Error(detail);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      armIdle();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const line = block.split('\n').find((l) => l.startsWith('data:'));
+        if (!line) continue;
+        try {
+          onEvent?.(JSON.parse(line.slice(5).trim()) as StreamEvent);
+        } catch {
+          /* skip malformed frames */
+        }
       }
     }
+  } catch (err) {
+    if (abortReason === 'idle') {
+      throw new Error(`No response from the server for ${Math.ceil(idleTimeoutMs / 1000)} seconds. The request was stopped; retry or check the backend.`);
+    }
+    if (abortReason === 'max') {
+      throw new Error(`Request exceeded the ${Math.ceil(timeoutMs / 1000)}-second limit. The model may still be loading; retry or choose a smaller model.`);
+    }
+    throw err;
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    clearTimeout(maxTimer);
+    if (signal) signal.removeEventListener('abort', onOuterAbort);
   }
 }
 
@@ -289,6 +457,10 @@ export const api = {
   health: () => request<{ status: string }>('/api/health', { timeout: 3000 }),
   dashboard: () => request('/api/dashboard'),
   products: () => request('/api/products'),
+  saveProduct: (payload: ProductPayload, productId?: number) =>
+    productId
+      ? request(`/api/products/${productId}`, { method: 'PUT', body: payload })
+      : request('/api/products', { method: 'POST', body: payload }),
   lowStock: (threshold?: number) => request(`/api/low-stock${threshold != null ? `?threshold=${threshold}` : ''}`),
   outOfStock: () => request('/api/out-of-stock'),
   topSellers: (limit = 10, days?: number) => request(`/api/top-sellers?limit=${limit}${days ? `&days=${days}` : ''}`),
@@ -300,15 +472,33 @@ export const api = {
   whatIf: (payload: { sku?: string; product_id?: number; daily_sales: number; planning_days: number }) =>
     request<WhatIfResult>('/api/what-if', { method: 'POST', body: payload }),
 
-  chat: (message: string, history: ChatTurn[], signal?: AbortSignal) =>
-    request<ChatResult>('/api/chat', { method: 'POST', body: { message, history }, timeout: 180000, signal }),
+  chat: (payload: ChatPayload, signal?: AbortSignal) =>
+    request<ChatResult>('/api/chat', { method: 'POST', body: payload, timeout: 600000, signal }),
 
-  chatStream: ({ message, history, signal, onEvent }: {
-    message: string;
-    history: ChatTurn[];
+  chatStream: ({ signal, onEvent, timeoutMs, idleTimeoutMs, ...payload }: ChatPayload & {
     signal?: AbortSignal;
     onEvent?: (event: StreamEvent) => void;
-  }) => streamRequest('/api/chat/stream', { message, history }, { signal, onEvent }),
+    timeoutMs?: number;
+    idleTimeoutMs?: number;
+  }) => streamRequest('/api/chat/stream', payload, { signal, onEvent, timeoutMs, idleTimeoutMs }),
+
+  chatCompare: (payload: ChatPayload & { models: string[]; execution: 'sequential' | 'parallel' }) =>
+    request<ChatCompareResponse>('/api/chat/compare', { method: 'POST', body: payload, timeout: 900000 }),
+
+  chatHistory: (full = false, limit = 50) =>
+    request<{ conversations: Array<ChatHistorySummary | ChatHistoryConversation> }>(
+      `/api/chat/history?limit=${limit}${full ? '&full=true' : ''}`,
+    ),
+  chatConversation: (id: string) =>
+    request<ChatHistoryConversation>(`/api/chat/history/${encodeURIComponent(id)}`),
+  deleteChatConversation: (id: string) =>
+    request<{ deleted: boolean }>(`/api/chat/history/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  modelRegistry: () => request<ModelRegistryResponse>('/api/models'),
+  verifyModel: (model: string) =>
+    request<RegistryModel & { reachable: boolean; available: boolean; installed_models: string[]; error: string }>(
+      '/api/models/verify', { method: 'POST', body: { model } },
+    ),
 
   importTemplate: (kind: string) => request(`/api/import/template?kind=${kind}`),
   importPreview: (payload: unknown) => request('/api/import/preview', { method: 'POST', body: payload, timeout: 15000 }),
@@ -323,6 +513,9 @@ export const api = {
   benchmarkCancel: (id: string) =>
     request<{ job_id: string; status: string; cancel_requested: boolean }>(
       `/api/benchmark/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  benchmarkResume: (id: string) =>
+    request<{ job_id: string; status: string; done: number; total: number }>(
+      `/api/benchmark/jobs/${encodeURIComponent(id)}/resume`, { method: 'POST' }),
   benchmarkLatest: () => request<{ status: string } & Partial<BenchmarkJob>>('/api/benchmark/results/latest'),
 
   llmSettings: () => request<LlmSettings>('/api/settings/llm'),

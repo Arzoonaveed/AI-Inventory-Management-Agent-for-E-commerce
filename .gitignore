@@ -45,3 +45,35 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 *.local
+
+# Local model weights and caches
+models/
+.cache/huggingface/
+.ollama/
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.onnx
+pytorch_model*.bin
+*.model
+
+# Test/tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local backups and temporary files
+*.backup
+*.bak
+*.tmp
+*.temp
+
+# Environment overrides (keep the example)
+.env.*
+!.env.example
+
+# Optional: local assistant configuration
+# .opencode/

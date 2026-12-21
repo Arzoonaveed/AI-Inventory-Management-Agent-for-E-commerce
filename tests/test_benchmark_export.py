@@ -1,11 +1,19 @@
 """Offline tests for benchmark export (Excel + Markdown), no network."""
 import os
 import sys
+from io import BytesIO
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import openpyxl
+from fastapi.testclient import TestClient
+
+from src.api import main as api_main
+from src.api.routes import benchmark as benchmark_routes
 from src.benchmark.export import build_comparison_markdown, build_markdown, build_xlsx
 from src.benchmark.stats import compare_runs
+
+client = TestClient(api_main.app)
 
 
 def _row(model, pid, repeat, latency, tokens, success=True, tool=True, error=""):
@@ -46,6 +54,28 @@ def test_build_xlsx_smoke():
     data = build_xlsx(_job())
     assert data[:2] == b"PK"  # xlsx is a zip container
     assert len(data) > 1000
+    wb = openpyxl.load_workbook(BytesIO(data))
+    assert wb.sheetnames == [
+        "Executive Summary", "Model Comparison", "Strategy Comparison",
+        "Raw Run Results", "Per Task Analysis", "Tool Accuracy",
+        "Latency Analysis", "Token Usage", "Cost Analysis",
+        "Failure Analysis", "Runtime Metadata", "Charts",
+    ]
+    chart_sheets = {ws.title for ws in wb.worksheets if ws._charts}
+    assert {"Executive Summary", "Model Comparison", "Tool Accuracy",
+            "Latency Analysis", "Token Usage", "Failure Analysis", "Charts"} <= chart_sheets
+    assert len(wb["Charts"]._charts) >= 4
+
+
+def test_benchmark_excel_download_endpoint(monkeypatch):
+    monkeypatch.setattr(benchmark_routes, "latest_saved_result", lambda: _job())
+    r = client.get("/api/benchmark/export/latest")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/vnd.openxmlformats")
+    assert "InventraAI_benchmark_latest.xlsx" in r.headers["content-disposition"]
+    wb = openpyxl.load_workbook(BytesIO(r.content))
+    assert "Charts" in wb.sheetnames
+    assert wb["Charts"]._charts
 
 
 def test_build_markdown_contains_report_sections():

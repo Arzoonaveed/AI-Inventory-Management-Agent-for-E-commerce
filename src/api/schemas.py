@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatTurn(BaseModel):
@@ -18,6 +18,9 @@ class ChatRequest(BaseModel):
         max_length=40,
         description="Earlier turns of this conversation, oldest first (for follow-ups)",
     )
+    model: Optional[str] = Field(default=None, max_length=200, description="Exact configured model identifier; defaults to the active model")
+    conversation_id: Optional[str] = Field(default=None, max_length=120, description="Persist this turn under an existing conversation")
+    request_id: Optional[str] = Field(default=None, max_length=120, description="Idempotency id for one question")
 
 
 class ChatResponse(BaseModel):
@@ -27,6 +30,43 @@ class ChatResponse(BaseModel):
     steps: int = 0
     latency_ms: float = 0.0
     model: str = ""
+    provider: str = ""
+    usage: dict = Field(default_factory=dict)
+    conversation_id: Optional[str] = None
+    request_id: Optional[str] = None
+    persisted: bool = False
+    persistence_error: str = ""
+
+
+class ChatCompareRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=40)
+    models: list[str] = Field(min_length=1, max_length=8, description="Exact configured model identifiers")
+    execution: str = Field(default="sequential", pattern="^(sequential|parallel)$")
+    conversation_id: Optional[str] = Field(default=None, max_length=120)
+    request_id: Optional[str] = Field(default=None, max_length=120)
+
+
+class ChatCompareResult(BaseModel):
+    model: str
+    provider: str = ""
+    status: str = "success"
+    answer: str = ""
+    tools: list[str] = Field(default_factory=list)
+    charts: list[dict] = Field(default_factory=list)
+    steps: int = 0
+    latency_ms: float = 0.0
+    usage: dict = Field(default_factory=dict)
+    error: str = ""
+    persisted: bool = False
+
+
+class ChatCompareResponse(BaseModel):
+    question: str
+    execution: str
+    conversation_id: Optional[str] = None
+    request_id: Optional[str] = None
+    results: list[ChatCompareResult] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):
@@ -46,7 +86,10 @@ class BenchmarkPrompt(BaseModel):
 
 
 class BenchmarkConfig(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     models: list[str] = Field(default_factory=list)
+    model_metadata: list[dict] = Field(default_factory=list, description="Central registry entries (provider, parameter size, eligibility)")
     default_model: str = ""
     provider: str = ""
     base_url: str = ""
@@ -60,12 +103,21 @@ class BenchmarkConfig(BaseModel):
 
 class BenchmarkRunRequest(BaseModel):
     # Optional[...] instead of `| None` for Python 3.9 + pydantic compat
-    models: Optional[List[str]] = Field(default=None, description="Model names from .env LLM_BENCHMARK_MODELS; defaults to all")
+    models: Optional[List[str]] = Field(default=None, description="Exact model identifiers; defaults to the central registry list")
     prompt_ids: Optional[List[str]] = Field(default=None, description="Prompt ids to run; defaults to all 20")
+    custom_questions: Optional[List[str]] = Field(
+        default=None,
+        max_length=5,
+        description="Ad hoc questions to run instead of the frozen suite",
+    )
     repeats: int = Field(default=1, ge=1, le=5)
-    mode: str = Field(default="baseline", pattern="^(baseline|optimized)$", description="baseline = original prompt; optimized = shorter context")
+    mode: str = Field(default="baseline", pattern="^(baseline|optimized|routed)$", description="Strategy for a single-strategy run")
+    modes: Optional[List[str]] = Field(
+        default=None,
+        max_length=3,
+        description="Run a full experiment across these strategies (e.g. baseline, optimized, routed)",
+    )
     suite: str = Field(default="v2", pattern="^(v1|v2)$", description="v1 = legacy router; v2 = complex inventory decisions")
-    custom_questions: Optional[List[str]] = Field(default=None, description="Custom prompts from chat UI; overrides suite/prompts")
 
 
 class ClefCheckRequest(BaseModel):

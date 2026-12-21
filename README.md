@@ -46,9 +46,13 @@ calls and explains results using real data.
 - **Natural-language interaction** — the **Arzo** assistant powered by Ollama Cloud (model configurable via `.env` or the Settings page), with streamed progress over SSE.
 - **What-if analysis** — simulate a hypothetical daily sales rate over a planning period against real stock: expected demand, coverage days, stockout risk, and a reorder recommendation with an explanation. Available in the Reorder page, as `POST /api/what-if`, and as an agent tool (`what_if_simulate`). Read-only: it never changes inventory. — Arzo fetches data with a tool, builds bar/line/pie charts with a chart tool, rendered inline in the chat.
 - **Conversation memory** — follow-ups like "chart that book" work because the last 12 turns are sent with each question.
-- **Web dashboard** — FastAPI backend + HTML/JS (Chart.js) frontend, plus a professional React + Vite frontend in `frontend-react/` (all views, ledger-inspired theme, no gradients, accessible & responsive).
+- **Central model registry** — one provider/model catalogue for Chat and Benchmarking, with parameter-size verification and `< 120B` academic eligibility. Unknown sizes are reported as unverified, never guessed.
+- **Multi-model Chat** — pick the exact chat model in the Chat UI, or run the same question through several models (sequential by default, parallel when appropriate) and compare their real answers, tools, latency, tokens, and status.
+- **Persistent chat history + Excel** — conversations and every model response are stored in SQLite and can be downloaded as an 8-sheet `.xlsx` workbook with embedded charts.
+- **Product management** — add and edit products with unique-SKU validation, stock thresholds, supplier, price, and inventory quantity.
+- **Web dashboard** — FastAPI backend + HTML/JS (Chart.js) frontend, plus a professional React + Vite frontend in `frontend-react/` (all views, premium responsive design, accessible).
 - **CSV import** — bulk-load products (with stock) and sales history from CSV with row-level validation, preview, duplicate handling, and an automatic database backup (`data/backups/`) before every import.
-- **Model benchmarking** — compare **5 Ollama Cloud models** (`gpt-oss:20b-cloud`, `gemma4:31b-cloud`, `nemotron-3-nano:30b-cloud`, `clef:27b-cloud`, `qwen3.5:35b-cloud`) on **20 frozen prompts × Baseline/Optimized**, reporting task success, tool accuracy, forecast MAE/MAPE, median/p95 latency, steps, and a token proxy — with 95% CIs, a failure taxonomy, a Pareto frontier, paired Wilcoxon/McNemar significance tests, and live row-by-row progress in the **Benchmarking** page. Full evidence JSON per run. See `docs/PHASE6.md`.
+- **Model benchmarking** — compare the configured candidate models on **20 frozen prompts × Baseline/Optimized/Routed strategies × repeats**, reporting task success, tool accuracy, forecast MAE/MAPE, mean/median/p95 latency, steps, token source, and cost where configured — with 95% CIs, a failure taxonomy, a Pareto frontier, paired Wilcoxon/McNemar significance tests, durable job checkpoints, and live row-by-row progress. The academic Excel report contains 12 sheets with embedded charts. Full evidence JSON per run. See `docs/PHASE6.md`.
 
 ---
 
@@ -136,7 +140,25 @@ To wipe and re-seed:
 python scripts/init_db.py --reset --products 100 --days 90
 ```
 
-### 6. Run tests
+### 6. Start the whole application with one command
+
+From the project root:
+
+```powershell
+.venv\Scripts\python.exe scripts\run_app.py
+```
+
+This starts FastAPI on `127.0.0.1:8000` and the React dev server on `127.0.0.1:5173`, then opens the browser. Press `Ctrl+C` to stop both safely.
+
+For a single production server that serves the built React app from FastAPI:
+
+```powershell
+.venv\Scripts\python.exe scripts\run_app.py --prod
+```
+
+Then open `http://127.0.0.1:8000`.
+
+### 7. Run tests
 
 ```bash
 python -m pytest -q
@@ -147,15 +169,22 @@ python -m pytest -q
 ## Configuration
 
 All runtime behavior is controlled through `.env` (see `.env.example`).
-The LLM model name is read from `OLLAMA_MODEL` and can be swapped freely —
-including in the benchmark runner (`OLLAMA_BENCHMARK_MODELS`).
+The LLM model name is read from `LLM_MODEL` and can be swapped freely,
+including in the benchmark runner (`LLM_BENCHMARK_MODELS`). The older
+`OLLAMA_*` names remain supported as aliases. The Settings page can also store
+providers/models in SQLite; the central registry merges those with the `.env`
+fallback.
 
 | Variable | Default | Description |
 |---|---|---|
-| `OLLAMA_BASE_URL` | `https://ollama.com/v1` | Ollama Cloud endpoint |
-| `OLLAMA_API_KEY` | _(empty)_ | Cloud API key |
-| `OLLAMA_MODEL` | `llama3.1:8b` | Default agent model |
-| `OLLAMA_BENCHMARK_MODELS` | `llama3.1:8b` | Comma-separated benchmark models |
+| `LLM_MODE` | `local` | `local`, `cloud`, or `mixed` endpoint routing |
+| `LLM_BASE_URL` | `http://localhost:11434/v1` | Active OpenAI-compatible endpoint |
+| `LLM_LOCAL_BASE_URL` | `http://localhost:11434/v1` | Local Ollama endpoint |
+| `LLM_CLOUD_BASE_URL` | `https://ollama.com/v1` | Cloud Ollama endpoint |
+| `LLM_API_KEY` | _(empty)_ | Provider key (not needed for local Ollama) |
+| `LLM_MODEL` | `llama3.2:3b` | Default chat model |
+| `LLM_BENCHMARK_MODELS` | five small models | Comma-separated benchmark candidates |
+| `LLM_CLOUD_MODELS` | `beam` | Bare cloud model tags |
 | `DATABASE_PATH` | `data/inventory.db` | SQLite file location |
 | `DEFAULT_MIN_STOCK` | `20` | Default minimum stock threshold |
 | `REORDER_SAFETY_FACTOR` | `1.5` | Safety stock multiplier |
@@ -164,6 +193,23 @@ including in the benchmark runner (`OLLAMA_BENCHMARK_MODELS`).
 | `FORECAST_VALIDATION_DAYS` | `14` | Validation split size |
 | `AGENT_MAX_ITERATIONS` | `8` | Max agent tool-call loops |
 | `API_HOST` / `API_PORT` | `127.0.0.1` / `8000` | API bind address |
+
+### Switching from local to Ollama Cloud later
+
+The agent, benchmark runner, prompts, tools, database, forecasting, and reorder
+workflows are model-agnostic. To move from local Ollama to Ollama Cloud, update
+only these environment variables (no code changes):
+
+- `LLM_MODE=cloud` (or keep `mixed` and use a `-cloud` suffix)
+- `LLM_LOCAL_BASE_URL` / `LLM_CLOUD_BASE_URL` if your endpoints differ
+- `LLM_API_KEY` / `OLLAMA_API_KEY` for cloud credentials
+- `LLM_MODEL` / `OLLAMA_MODEL` to the cloud model name (e.g. `gemma4:31b-cloud`)
+- `LLM_BENCHMARK_MODELS` / `OLLAMA_BENCHMARK_MODELS` for benchmark candidates
+- `LLM_CLOUD_MODELS` for bare cloud tags (default `beam`)
+
+When provider, endpoint, and credentials are already configured, changing only
+`LLM_MODEL` is sufficient. Local benchmarking remains available with
+`LLM_MODE=local`.
 
 ---
 
@@ -178,7 +224,8 @@ InventraAI/
 ├── README.md
 ├── requirements.txt
 ├── scripts/
-│   └── init_db.py          # DB init / seed entrypoint
+│   ├── init_db.py          # DB init / seed entrypoint
+│   └── run_app.py          # one-command backend + frontend launcher
 ├── src/
 │   ├── __init__.py
 │   ├── config.py           # env-driven configuration
@@ -207,8 +254,10 @@ InventraAI/
 - **inventory** — `product_id (PK/FK), current_stock, last_updated`
 - **sales** — `sale_id, product_id (FK), quantity, unit_price, sale_date, channel`
 - **reorder_history** — `rec_id, product_id (FK), recommended_qty, reason, created_at, status`
+- **llm_providers / llm_models** — DB-backed provider and model settings managed from the Settings page.
+- **chat_conversations / chat_messages** — persistent chat turns, model identity, tools, charts, latency, token source, cost, and status for single-model and multi-model comparisons.
 
-Indexes on `sales(product_id, sale_date)` and `products(category)`.
+Indexes on `sales(product_id, sale_date)`, `products(category)`, `llm_models(provider_id)`, and chat message lookup columns. All new tables use `CREATE TABLE IF NOT EXISTS`, so existing databases are upgraded additively.
 
 ---
 
@@ -232,12 +281,11 @@ to wipe and re-seed.
 python -m pytest -q
 ```
 
-Phase 1 smoke tests verify:
-
-- Configuration loads correctly
-- Schema initializes
-- Seeding produces expected counts
-- Seeding is idempotent
+The suite covers configuration, schema/seeding, inventory and sales services,
+forecasting, reorder/what-if logic, agent tools, API routes, LLM settings,
+benchmark runner/statistics/export, chat model selection and comparison,
+chat persistence, product create/edit, and embedded Excel charts. Current
+result on this checkout: **144 passed**.
 
 ---
 
